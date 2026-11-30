@@ -2,11 +2,12 @@ project:
   type: book
   output-dir: book
   resources: [resources]
+  post-render: fix-sidebar-bilingual.py
 
 book:
   title: "tinyautograd"
-  subtitle: "最小自动微分框架的设计 — 从数学到 Python 接口"
-  description: "以约六百行 Python 为界, 从链式法则的数学形式出发, 走过 DSL、API、惰性求值与类型系统, 构建一个可用的最小 autograd 框架。"
+  subtitle: "[最小自动微分框架的设计 — 从数学到 Python 接口]{.lang-zh-i}[A Minimal Autograd Framework — From Mathematics to the Python Interface]{.lang-en-i}"
+  description: "以约六百行 Python 为界, 从链式法则的数学形式出发, 走过 DSL、API、惰性求值与类型系统, 构建一个可用的最小 autograd 框架。 In about six hundred lines of Python: starting from the chain rule, through the DSL, the API, lazy evaluation, and the type system, build a usable minimal autograd framework."
   page-navigation: true
   chapters:
     - index.qmd
@@ -22,7 +23,7 @@ book:
 format:
   indigo-atlas-html:
     code-copy: true
-    include-in-header: back-to-landing.html
+    include-in-header: [back-to-landing.html, lang-toggle.html]
     html-math-method:
       method: katex
       url: "resources/libs/katex/"

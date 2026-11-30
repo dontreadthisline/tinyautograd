@@ -1,13 +1,26 @@
-# 类型系统 {#sec-types}
+# [类型系统]{.lang-zh-i}[The Type System]{.lang-en-i} {#sec-types}
 
+::: {.lang-zh}
 最后一章回到 DSL 本身：它是征用 Python 子集而成的（第 3 章），而 Python 的类型标注恰好能为这门子集语言提供**静态辅助**——不执行代码就判定结构是否成立。每一处标注都在固定一份 DSL 的契约，让网络的定义与训练在类型层也保持同构。本章逐处过一遍。
+:::
 
-::: {.callout-important title="本章问题"}
+::: {.lang-en}
+The final chapter returns to the DSL itself: it is a commandeered Python subset (Chapter 3), and Python's type annotations happen to offer this sub-language a **static aid** — judging whether the structure holds without executing code. Every annotation fixes one contract of the DSL, keeping the definition and training of networks isomorphic at the type level too. This chapter walks through them one by one.
+:::
+
+::: {.callout-important title="[本章问题]{.lang-zh-i}[The Question of This Chapter]{.lang-en-i}"}
+::: {.lang-zh}
 哪些框架契约适合用类型表达（编辑期/静态检查期暴露错误），哪些必须留给运行时（`isinstance`/测试）？分界线画在哪里？
 :::
 
-## DSL 的类型签名
+::: {.lang-en}
+Which framework contracts suit expression as types (errors exposed at editing / static-checking time), and which must be left to runtime (`isinstance`/tests)? Where is the dividing line drawn?
+:::
+:::
 
+## [DSL 的类型签名]{.lang-zh-i}[Type Signatures of the DSL]{.lang-en-i} {#sec-dsl-signatures}
+
+::: {.lang-zh}
 ```python
 type Array = mx.array                    # tensor.py
 type PyTree[T] = T | list[PyTree[T]] | tuple[PyTree[T], ...] | dict[str, PyTree[T]]
@@ -18,7 +31,22 @@ type PyTree[T] = T | list[PyTree[T]] | tuple[PyTree[T], ...] | dict[str, PyTree[
 这个名字到本章才登场，但它描述的结构从第 3 章就在用。书里的 `params: dict[str, Tensor]` 只是它最浅的特例——单层 dict、叶子是 Tensor；PyTree 允许任意深度嵌套（dict 套 list 套 tuple，叶子才落到 Tensor），flatten 与 substitute 本身就是按这个递归结构写的，能力覆盖整个定义域。**参数与梯度同构**：`value_and_grad` 返回的 grads 树就是 params 树的形状替换——嵌套多深，`grads` 就还原多深。它的元表达能力（语义上直接表达任意参数组织，嵌套容器即模块系统）是第 3 章 DSL 设计的一部分；本章给的只是类型层的正式定义。
 
 变换 API 的签名用参数化函数语法：
+:::
 
+::: {.lang-en}
+```python
+type Array = mx.array                    # tensor.py
+type PyTree[T] = T | list[PyTree[T]] | tuple[PyTree[T], ...] | dict[str, PyTree[T]]
+```
+
+Type aliases expand only at type-checking time, with zero runtime cost. `PyTree[T]` is a **recursive generic alias** — the definition references itself, which is exactly the source of its meta-expressiveness.
+
+The name debuts only in this chapter, but the structure it describes has been in use since Chapter 3. The book's `params: dict[str, Tensor]` is its shallowest special case — a single-level dict with Tensor leaves; PyTree allows nesting of any depth (dict wrapping list wrapping tuple, with Tensor only at the leaves), and flatten and substitute are themselves written to this recursive structure, covering the entire domain. **Parameters and gradients are isomorphic**: the grads tree returned by `value_and_grad` is the params tree with its shape preserved — however deep the nesting, `grads` restores just as deep. Its meta-expressiveness (directly expressing any parameter organization; the nested container is the module system) is part of Chapter 3's DSL design; what this chapter adds is only the formal definition at the type level.
+
+The transform API's signature uses parameterized-function syntax:
+:::
+
+::: {.lang-zh}
 ```python
 def value_and_grad[**P](
     fun: Callable[P, Tensor], argnums: int | Sequence[int] = 0, argnames: str | Sequence[str] | None = None,
@@ -26,9 +54,21 @@ def value_and_grad[**P](
 ```
 
 `[**P]` 把被包装函数的签名原样传递给包装结果——类型检查器因此知道 `value_and_grad(loss_fn)` 接受 `(params, x, y)` 而不是别的。变换保持被变换者的形状：用户的函数长什么样，求导后的函数就长什么样，DSL 的同构在签名层延续。
+:::
 
-## 变换是自函子
+::: {.lang-en}
+```python
+def value_and_grad[**P](
+    fun: Callable[P, Tensor], argnums: int | Sequence[int] = 0, argnames: str | Sequence[str] | None = None,
+) -> Callable[P, tuple[Tensor, Any]]: ...
+```
 
+`[**P]` passes the wrapped function's signature to the wrapper unchanged — so the type checker knows `value_and_grad(loss_fn)` accepts `(params, x, y)` and nothing else. The transform preserves the shape of the transformed: whatever the user's function looks like, so does the differentiated function — the DSL's isomorphism continues at the signature level.
+:::
+
+## [变换是自函子]{.lang-zh-i}[Transforms Are Endofunctors]{.lang-en-i} {#sec-endofunctor}
+
+::: {.lang-zh}
 变换的类型是 $\texttt{Callable} \to \texttt{Callable}$：定义域与值域相同，类型封闭。这不是实现便利而是设计声明——**类型封闭性正是可组合性的表述**：
 
 $$
@@ -38,9 +78,23 @@ $$
 工程上，这意味着将来引入高阶导（`grad(grad(f))`）不需要新的类型通道——当前范围决策不做高阶导，但类型层已把门留好。与之配套的是第 1 章的结论：余切与原值同型（$\mathbb{R}^n$ 的对偶同构于 $\mathbb{R}^n$），所以 `vjp` 的输出与输入同属 `PyTree[Tensor]`——变换链上流动的值的类型也封闭。
 
 类型决策还有两条值得记录：**D3**（不做静态 DSL 检查——类型标注为文档与开发体验，不当硬约束）与 **T1**（dtype 不做泛型参数——不可导靠运行时屏障，留将来静态化升级路径）。它们共同划定了原则 D 的"弱形式"：类型是边界的声明，不是边界的执行。
+:::
 
-## 指名与描形
+::: {.lang-en}
+The type of a transform is $\texttt{Callable} \to \texttt{Callable}$: domain and codomain coincide — the types are closed. This is not an implementation convenience but a design statement — **type closure is precisely the statement of composability**:
 
+$$
+\texttt{grad} \circ \texttt{grad} \;:\; \texttt{Callable} \to \texttt{Callable} \quad \text{(the natural entrance for higher-order derivatives)}
+$$
+
+In engineering terms, introducing higher-order derivatives later (`grad(grad(f))`) needs no new type channel — the current scope decision rules out higher-order derivatives, but the type layer has already left the door open. Accompanying it is Chapter 1's conclusion: cotangents share the shape of values (the dual of $\mathbb{R}^n$ is isomorphic to $\mathbb{R}^n$), so `vjp`'s output and input both belong to `PyTree[Tensor]` — the types of values flowing along transform chains are closed too.
+
+Two more type decisions are worth recording: **D3** (no static DSL checking — annotations serve documentation and developer experience, not hard constraints) and **T1** (dtype is not a generic parameter — non-differentiability is guarded at runtime, leaving an upgrade path for future static checking). Together they delineate Principle D's "weak form": types declare the boundary; they do not enforce it.
+:::
+
+## [指名与描形]{.lang-zh-i}[Naming vs. Describing Shape]{.lang-en-i} {#sec-naming}
+
+::: {.lang-zh}
 底层直接绑定 MLX，`Array` 的标注策略是**指名**：
 
 ```python
@@ -50,13 +104,33 @@ type Array = mx.array    # 指名: 单后端下类型层无需抽象
 如果底层要替换，才需要"描形"——用一个 Protocol 描述"我需要什么形状的数组"，实现方对号入座。单后端下没有这个场合，指名让标注最短、错误信息最直接。
 
 一条诚实边界与之配套：类型系统能精化的都精化了（`ArrayFn`/`MultiArrayFn`/`TensorFn` 落住在 tensor.py，`Op.fn` 是前两者的联合），剩下的 `Any` 各有不可消除的理由——`compose` 的组合链中间类型需要当前类型系统表达不了的 variadic ParamSpec，`value_and_grad` 返回的梯度树形状由运行时 `argnums` 决定。当契约无法可靠静态表达时，宁要显式的 `Any` 加运行时测试，不要自欺的精确标注。结构能定的交给类型，定不了的交给测试，这是本章贯穿的分法。
+:::
 
-## 结构的最小声明
+::: {.lang-en}
+The backend binds directly to MLX, and `Array`'s annotation strategy is **naming**:
 
+```python
+type Array = mx.array    # naming: under a single backend, the type layer needs no abstraction
+```
+
+Only if the backend were to be swapped would "describing shape" be needed — a Protocol describing "what shape of array I require", with implementers taking their seats accordingly. Under a single backend the occasion never arises; naming keeps annotations shortest and error messages most direct.
+
+One honest boundary accompanies it: whatever the type system can refine has been refined (`ArrayFn`/`MultiArrayFn`/`TensorFn` live in tensor.py; `Op.fn` is the union of the first two), and every remaining `Any` has its irreducible reason — the intermediate types of `compose`'s chains need a variadic ParamSpec the current type system cannot express, and the shape of `value_and_grad`'s returned gradient tree is decided at runtime by `argnums`. When a contract cannot be expressed reliably and statically, prefer an explicit `Any` plus runtime tests over self-deceiving precision. What structure can settle goes to types; what it cannot goes to tests — that is the running division of this chapter.
+:::
+
+## [结构的最小声明]{.lang-zh-i}[The Minimal Declaration of Structure]{.lang-en-i} {#sec-slots}
+
+::: {.lang-zh}
 `Tensor.__slots__ = ("_array", "inputs", "op", "index", "_computed")` 把图的节点钉死在五个槽上（求值标记 `_computed` 是值读门的判据）——属性拼错当场报错（`t.input` 而非 `t.inputs` 是教学场景高频错误）。`Op` 是 `NamedTuple`：不可变、可解包、有默认值——`outputs: tuple = ()` 让单输出算子的构造省一项（多输出时存各输出的占位数组，作反向补零的形状参照）。两者共同把"图的形状"在类型层钉死：**图上不可能出现第六个成员，Op 不可能在建边后被篡改**。
+:::
 
-## 分界线
+::: {.lang-en}
+`Tensor.__slots__ = ("_array", "inputs", "op", "index", "_computed")` nails the graph node to five slots (the evaluation flag `_computed` is the criterion of the value-read gate) — a misspelled attribute fails on the spot (`t.input` instead of `t.inputs` is a high-frequency error in teaching settings). `Op` is a `NamedTuple`: immutable, unpackable, with defaults — `outputs: tuple = ()` saves one item when constructing single-output operators (multi-output stores each output's placeholder array, serving as the shape reference for backward zero-padding). Together they nail down the "shape of the graph" at the type level: **a sixth member cannot appear on the graph, and an Op cannot be tampered with after the edge is built**.
+:::
 
+## [分界线]{.lang-zh-i}[The Dividing Line]{.lang-en-i} {#sec-dividing-line}
+
+::: {.lang-zh}
 | 契约 | 表达方式 | 暴露时机 |
 |---|---|---|
 | 参数树与梯度树同构 | `PyTree[T]` 泛型 + `substitute` | 类型检查期 |
@@ -64,13 +138,38 @@ type Array = mx.array    # 指名: 单后端下类型层无需抽象
 | 图节点结构固定 | `__slots__`/`NamedTuple` | 运行时即刻 |
 | 标量可参与算子（`2 * t`） | `wrap` + 运算符重载 | 运行时（测试覆盖） |
 | `fn` 的 VJP 可求 | 无法静态表达 | 运行时（MLX 层的契约） |
+:::
 
-::: {.callout-important title="本章要点"}
+::: {.lang-en}
+| Contract | Expressed by | Exposed when |
+|---|---|---|
+| Parameter tree isomorphic to gradient tree | `PyTree[T]` generic + `substitute` | at type-check time |
+| Transform preserves the transformed's signature | `ParamSpec` | at type-check time |
+| Graph node structure fixed | `__slots__`/`NamedTuple` | immediately at runtime |
+| Scalars may join operators (`2 * t`) | `wrap` + operator overloading | at runtime (test-covered) |
+| `fn`'s VJP computable | not statically expressible | at runtime (a contract at the MLX layer) |
+:::
+
+::: {.callout-important title="[本章要点]{.lang-zh-i}[Key Points]{.lang-en-i}"}
+::: {.lang-zh}
 类型系统回答"结构是否成立"，运行时回答"行为是否正确"。tinyautograd 的分配是：结构契约（树的形状、签名的传递、节点的字段）交给类型标注与 `__slots__`，让错误死在编辑器里；行为契约（梯度的数值正确性）交给 28 个测试，让错误死在 CI 里。两者的分界就是"能否在不执行的情况下判定"。
 :::
 
-::: {.callout-caution title="练习"}
+::: {.lang-en}
+The type system answers "does the structure hold"; runtime answers "is the behavior correct". tinyautograd's allocation: structural contracts (the shape of trees, the passing of signatures, the fields of nodes) go to type annotations and `__slots__`, so errors die in the editor; behavioral contracts (numerical correctness of gradients) go to 28 tests, so errors die in CI. The dividing line between the two is exactly "can it be decided without executing".
+:::
+:::
+
+::: {.callout-caution title="[练习]{.lang-zh-i}[Exercises]{.lang-en-i}"}
+::: {.lang-zh}
 1. 给 `vjp` 写类型签名，使类型检查器能推断 `vjp(f, x, cotan)` 的返回类型是 `tuple[Tensor, Tensor]`。`fun` 返回 `PyTree[Tensor]` 的情形如何标注？
 2. `Tensor.numpy()` 返回 `object`。结合第 4 章 `__array__` 协议，把返回类型收紧到 `np.ndarray`，并说明为什么 `Tensor` 的 `__array__` 实现里不需要 `numpy()` 的这层包装。
 3. 用 `TypeGuard` 给 `pytree.flatten` 的输入写一个 `is_pytree(x)` 判定函数，使类型缩小在 `if is_pytree(t):` 分支内生效。
+:::
+
+::: {.lang-en}
+1. Write a type signature for `vjp` such that the type checker can infer the return type of `vjp(f, x, cotan)` as `tuple[Tensor, Tensor]`. How would you annotate the case where `fun` returns `PyTree[Tensor]`?
+2. `Tensor.numpy()` returns `object`. Drawing on Chapter 4's `__array__` protocol, tighten the return type to `np.ndarray`, and explain why `Tensor`'s `__array__` implementation does not need this `numpy()` wrapper.
+3. Using `TypeGuard`, write an `is_pytree(x)` predicate for `pytree.flatten`'s input, so that type narrowing takes effect inside the `if is_pytree(t):` branch.
+:::
 :::

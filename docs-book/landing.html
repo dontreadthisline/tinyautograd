@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tinyautograd — 小到可以完整读懂的自动微分框架</title>
-<meta name="description" content="约六百行 Python 的设计之书: 从链式法则的数学形式, 走到计算图、DSL、惰性求值与类型签名。">
+<meta name="description" content="约六百行 Python 的设计之书: 从链式法则的数学形式, 走到计算图、DSL、惰性求值与类型签名。 A design book in ~600 lines of Python: from the mathematics of the chain rule to computation graphs, the DSL, lazy evaluation, and type signatures.">
 <style>
 :root {
   --accent: #3a4aa8; --accent-deep: #2c3a8c; --panel: #edf0f8;
@@ -106,6 +106,65 @@ nav .links a:hover svg { color: var(--accent); }
 <link rel="stylesheet" href="book/resources/libs/katex/katex.min.css">
 <script defer src="book/resources/libs/katex/katex.min.js" onload="renderFx()"></script>
 <script defer src="book/resources/js/sketch.js"></script>
+
+<!-- 双语切换（与书页同 key: genesis-lang, 跨页记忆互通；按钮为书页同款胶囊, 置于 nav 右侧） -->
+<style>
+  html.lang-en .lang-zh, html.lang-en .lang-zh-i { display: none; }
+  html:not(.lang-en) .lang-en, html:not(.lang-en) .lang-en-i { display: none; }
+  #cg-lang {
+    display: flex; gap: 2px; padding: 2px; border-radius: 7px;
+    background: rgba(237, 240, 248, .85);
+    border: 1px solid rgba(58, 74, 168, .22);
+    font: 500 12px ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  #cg-lang button {
+    appearance: none; border: none; background: transparent; cursor: pointer;
+    font: inherit; color: rgba(58, 74, 168, .7); padding: 2px 9px; border-radius: 5px;
+  }
+  #cg-lang button.active { background: var(--accent); color: #fff; }
+  #cg-lang button:not(.active):hover { color: var(--accent-deep); }
+</style>
+<script>
+  (function () {
+    var KEY = 'genesis-lang';
+    var TITLES = {
+      zh: 'tinyautograd — 小到可以完整读懂的自动微分框架',
+      en: 'tinyautograd — an autograd framework small enough to read in full'
+    };
+    var isEn = false;
+    try { isEn = localStorage.getItem(KEY) === 'en'; } catch (e) {}
+    function apply(lang, persist) {
+      var en = lang === 'en';
+      document.documentElement.classList.toggle('lang-en', en);
+      document.documentElement.lang = en ? 'en' : 'zh';
+      document.title = TITLES[lang];
+      if (persist) { try { localStorage.setItem(KEY, lang); } catch (e) {} }
+      document.querySelectorAll('#cg-lang button').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.cgLang === lang);
+      });
+    }
+    apply(isEn ? 'en' : 'zh', false);
+    document.addEventListener('DOMContentLoaded', function () {
+      var links = document.querySelector('nav .links');
+      if (links) {
+        var sw = document.createElement('div');
+        sw.id = 'cg-lang';
+        sw.setAttribute('role', 'group');
+        sw.setAttribute('aria-label', '切换语言 / Switch language');
+        [['zh', '中'], ['en', 'EN']].forEach(function (pair) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = pair[1];
+          b.dataset.cgLang = pair[0];
+          b.addEventListener('click', function () { apply(pair[0], true); });
+          sw.appendChild(b);
+        });
+        links.insertBefore(sw, links.firstChild);
+      }
+      apply(isEn ? 'en' : 'zh', false);
+    });
+  })();
+</script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute"><defs>
@@ -135,25 +194,25 @@ nav .links a:hover svg { color: var(--accent); }
   <div class="hero-flow left" aria-hidden="true"><svg viewBox="0 0 150 64" width="150" height="64"></svg><span class="note">forward</span></div>
   <div class="hero-flow right" aria-hidden="true"><svg viewBox="0 0 150 64" width="150" height="64"></svg><span class="note">backward</span></div>
   <div class="kicker">A DIFFERENTIABLE FRAMEWORK YOU CAN READ IN AN AFTERNOON</div>
-  <h1>小到可以完整读懂的<br>自动微分框架</h1>
-  <div class="thesis">同一个神经网络，<b>四种表示</b>：层与模块、复合函数、计算图、一门 DSL。<br>设计决策不是品味，是<b>数学结构的工程后果</b>。</div>
+  <h1><span class="lang-zh-i">小到可以完整读懂的<br>自动微分框架</span><span class="lang-en-i">An autograd framework<br>small enough to read in full</span></h1>
+  <div class="thesis"><span class="lang-zh-i">同一个神经网络，<b>四种表示</b>：层与模块、复合函数、计算图、一门 DSL。<br>设计决策不是品味，是<b>数学结构的工程后果</b>。</span><span class="lang-en-i">One network, <b>four representations</b>: layers and modules, a composite function, a computation graph, a DSL.<br>Design decisions are not taste — they are <b>engineering consequences of mathematical structure</b>.</span></div>
   <div class="cta">
-    <a class="cta-link" href="book/index.html">开始阅读<span class="arr">&rarr;</span></a>
-    <a class="cta-link" href="https://github.com/dontreadthisline/tinyautograd">查看源码<span class="arr">&rarr;</span></a>
+    <a class="cta-link" href="book/index.html"><span class="lang-zh-i">开始阅读</span><span class="lang-en-i">Start reading</span><span class="arr">&rarr;</span></a>
+    <a class="cta-link" href="https://github.com/dontreadthisline/tinyautograd"><span class="lang-zh-i">查看源码</span><span class="lang-en-i">View source</span><span class="arr">&rarr;</span></a>
   </div>
 </section>
 
 <section class="screen iso">
-  <h2>四种表示，一个网络</h2>
+  <h2><span class="lang-zh-i">四种表示，一个网络</span><span class="lang-en-i">Four representations, one network</span></h2>
   <div class="iso-row">
     <div class="iso-cell">
-      <div class="t">神经网络</div>
+      <div class="t"><span class="lang-zh-i">神经网络</span><span class="lang-en-i">Neural network</span></div>
       <div class="v"><svg class="net-svg" width="100%" viewBox="0 0 220 230" style="max-width:250px"><g id="nl"></g><g id="nn"></g>
         <text x="37" y="222" text-anchor="middle">x (4,3)</text><text x="110" y="222" text-anchor="middle">h (4,5)</text><text x="183" y="222" text-anchor="middle">o (4,4)</text>
       </svg></div>
     </div>
     <div class="iso-cell">
-      <div class="t">函数</div>
+      <div class="t"><span class="lang-zh-i">函数</span><span class="lang-en-i">Function</span></div>
       <div class="v formula" id="fx"></div>
     </div>
     <div class="iso-cell">
@@ -172,13 +231,13 @@ nav .links a:hover svg { color: var(--accent); }
     <span class="k">for</span> k, v <span class="k">in</span> params.items()}</div></div>
     </div>
     <div class="iso-cell wide">
-      <div class="t">计算图</div>
+      <div class="t"><span class="lang-zh-i">计算图</span><span class="lang-en-i">Computation graph</span></div>
       <div class="v"><svg class="cg-svg" id="cgsvg" width="100%" viewBox="0 0 620 252"></svg></div>
     </div>
   </div></section>
 
 <section class="screen toc">
-  <h2>章节</h2>
+  <h2><span class="lang-zh-i">章节</span><span class="lang-en-i">Chapters</span></h2>
   <svg class="route" id="route" viewBox="0 0 900 168" aria-label="阅读路线"></svg>
 </section>
 
@@ -259,16 +318,16 @@ window.addEventListener('load', function () {
 });
 
 
-/* 第三屏: 路线 + 章节 (无小字) */
+/* 第三屏: 路线 + 章节 (无小字; 双语标题随 html.lang-en 切换) */
 (function () {
   var CH = [
-    ['book/01-chain-rule.html', '自动微分'],
-    ['book/02-computation-graph.html', '计算图'],
-    ['book/03-dsl.html', 'DSL'],
-    ['book/04-api.html', '接口设计'],
-    ['book/05-lazy.html', '惰性求值'],
-    ['book/06-graph-lifetime.html', '图的寿命'],
-    ['book/07-types.html', '类型系统'],
+    ['book/01-chain-rule.html', '自动微分', 'Automatic differentiation'],
+    ['book/02-computation-graph.html', '计算图', 'The computation graph'],
+    ['book/03-dsl.html', 'DSL', 'DSL'],
+    ['book/04-api.html', '接口设计', 'Interface design'],
+    ['book/05-lazy.html', '惰性求值', 'Lazy evaluation'],
+    ['book/06-graph-lifetime.html', '图的寿命', 'Graph lifetime'],
+    ['book/07-types.html', '类型系统', 'The type system'],
   ];
   var svg = document.getElementById('route'), NS = 'http://www.w3.org/2000/svg';
   var xs = [70, 203, 336, 469, 602, 735, 850], ys = [100, 58, 100, 58, 100, 58, 100];
@@ -278,7 +337,7 @@ window.addEventListener('load', function () {
   path.setAttribute('class', 'draw'); path.setAttribute('d', d); path.setAttribute('pathLength', '1');
   var ink = document.createElementNS(NS, 'g'); ink.setAttribute('filter', 'url(#rough)');
   svg.appendChild(ink); ink.appendChild(path);
-  CH.forEach(function (ch, i) {
+    CH.forEach(function (ch, i) {
     var a = document.createElementNS(NS, 'a');
     a.setAttribute('href', ch[0]);
     var g = document.createElementNS(NS, 'g');
@@ -289,10 +348,16 @@ window.addEventListener('load', function () {
     var no = document.createElementNS(NS, 'text');
     no.setAttribute('class', 'no'); no.setAttribute('x', xs[i]); no.setAttribute('y', ys[i] + 7); no.setAttribute('text-anchor', 'middle');
     no.textContent = i + 1;
-    var cn = document.createElementNS(NS, 'text');
-    cn.setAttribute('class', 'cn'); cn.setAttribute('x', xs[i]); cn.setAttribute('y', up ? ys[i] - 30 : ys[i] + 44); cn.setAttribute('text-anchor', 'middle');
-    cn.textContent = ch[1];
-    g.appendChild(r); g.appendChild(no); g.appendChild(cn); a.appendChild(g); ink.appendChild(a);
+    g.appendChild(r); g.appendChild(no);
+    [['lang-zh-i', ch[1]], ['lang-en-i', ch[2]]].forEach(function (pair) {
+      var cn = document.createElementNS(NS, 'text');
+      cn.setAttribute('class', 'cn ' + pair[0]);
+      cn.setAttribute('x', xs[i]); cn.setAttribute('y', up ? ys[i] - 30 : ys[i] + 44);
+      cn.setAttribute('text-anchor', 'middle');
+      cn.textContent = pair[1];
+      g.appendChild(cn);
+    });
+    a.appendChild(g); ink.appendChild(a);
   });
   var io = new IntersectionObserver(function (es) {
     es.forEach(function (e) { if (e.isIntersecting) { svg.classList.add('on'); io.disconnect(); } });

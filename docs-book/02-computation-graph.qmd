@@ -1,15 +1,30 @@
-# 计算图 {#sec-value-centric}
+# [计算图]{.lang-zh-i}[The Computation Graph]{.lang-en-i} {#sec-value-centric}
 
+::: {.lang-zh}
 第 1 章把网络看作抽象的复合函数，但式 (1.4) 说"沿前向的逆序"——逆序存在的前提是：**顺序被记住了**。抽象函数没有顺序：它是无限的，每个可能的输入都对应一次求值。而计算总是发生在具体输入上，一次执行展开成一串具体的基本操作——这份展开记录就是**计算图**（Wengert list）。函数与图的关系是 1:N：同一个 $f$ 喂不同输入得到不同的图；控制流在展开时被具体化，共享子表达式自动成为 DAG。
 
 本章回答两件事：等价转换落在什么数据结构上（图长在值上），以及这个结构如何藏在函数定义之下（用户从不"画图"）。
+:::
 
-::: {.callout-important title="本章问题"}
+::: {.lang-en}
+Chapter 1 viewed the network as an abstract composite function, but Eq. (1.4) says "in the reverse order of the forward pass" — a reverse order can exist only if **the order was remembered**. An abstract function has no order: it is infinite, with one evaluation for every possible input. Computation, however, always happens on concrete inputs, and one execution unfolds into a concrete sequence of primitive operations — that record of unfolding is the **computation graph** (the Wengert list). The function-to-graph relation is 1:N: the same $f$ fed different inputs yields different graphs; control flow is concretized at unfolding time, and shared subexpressions become a DAG automatically.
+
+This chapter answers two questions: on what data structure the equivalence lands (the graph grows on values), and how that structure hides beneath function definitions (the user never "draws a graph").
+:::
+
+::: {.callout-important title="[本章问题]{.lang-zh-i}[The Question of This Chapter]{.lang-en-i}"}
+::: {.lang-zh}
 第 1 章的式 (1.4) 要求沿前向的逆序转交余切。这个转交发生在什么结构上？反向传播与前向计算是两台机器，还是同一件事的两个方向？
 :::
 
-## 图长在值上
+::: {.lang-en}
+Eq. (1.4) of Chapter 1 requires cotangents to be handed over in the reverse order of the forward pass. On what structure does this handover take place? Are backpropagation and forward computation two machines, or two directions of the same thing?
+:::
+:::
 
+## [图长在值上]{.lang-zh-i}[The Graph Grows on Values]{.lang-en-i} {#sec-graph-on-values}
+
+::: {.lang-zh}
 生长的两个方向有了，图长在哪里？本章开场走过的"函数 → 图"之桥，是全书三条同构的中间一环：
 
 | 同构 | 内容 | 章 |
@@ -30,7 +45,32 @@
 原则立住，方案怎么选？这份"来历记录"应该挂在**值**上（每个张量知道自己是谁算出来的），还是挂在**执行流**上（框架记录一条执行的磁带，像 PyTorch 的 autograd graph 那样），还是根本不记（每次求导时重新追踪，像 JAX 那样）？三种选择各自买到什么、付出什么，第 5、6 章还会回响；本章选第一种。
 
 tinyautograd 的回答是**值中心表示**——Tensor 一身三职。核心结构（完整实现见 [tensor.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py)）：
+:::
 
+::: {.lang-en}
+Both directions of growth are settled; where does the graph live? The "function → graph" bridge crossed in this chapter's opening is the middle link of the book's three isomorphisms:
+
+| Isomorphism | Content | Ch. |
+|---|---|---|
+| Network $\leftrightarrow$ function | The network is an element of a parameterized family; Layer/Module is just a man-made slicing of the composition | 1 |
+| Function $\leftrightarrow$ graph | The graph is the unfolding instance of the function at a specific input; function : graph $= 1 : N$ | 2 |
+| Graph $\leftrightarrow$ DSL | The semantics of the DSL is exactly "interpret into the graph"; a Python subset is commandeered as the DSL | 3 |
+
+Reverse mode operates on the **graph**, not on the function — this is the mathematical reason "every `grad(f)(x)` re-traces". And the currying view of the first isomorphism, $\Theta \to (X \to Y)$, explains why "the parameter tree occupies argument 0" is not convention but an isomorphism point: the transform treats $f$'s first argument as "the differentiable variable", the rest as environment.
+
+Three isomorphisms yield four design principles — settled positions, and the yardstick for judging any representation:
+
+- **Principle A (functions first)**: the core objects are differentiable functions and operators over them; any "structure" facility can only be sugar over function composition.
+- **Principle B (the graph is invisible)**: the graph is the trace's private product; Node/Graph types never appear on the API surface; the self-managed `inputs` chain exists only as input to the backward engine.
+- **Principle C (API surface = DSL syntax surface)**: whatever does not describe the graph does not enter the core API (Chapter 4 expands this).
+- **Principle D (types as boundary, weak form)**: type annotations declare the boundary of the DSL subset; signatures are written to the boundary (Chapter 7).
+
+Principles in place, which representation? Should the "provenance record" hang on the **values** (every tensor knows what computed it), on the **execution stream** (the framework records a tape of execution, like PyTorch's autograd graph), or not at all (re-trace at every differentiation, like JAX)? What each choice buys and costs will echo in Chapters 5 and 6; this chapter takes the first.
+
+tinyautograd's answer is the **value-centric representation** — Tensor in three roles at once. The core structure (full implementation in [tensor.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py)):
+:::
+
+::: {.lang-zh}
 ```python
 class Op(NamedTuple):
     fn: ArrayFn | MultiArrayFn        # 后端函数 (重放对象: 前向求值与 mx.vjp 共用)
@@ -44,7 +84,25 @@ class Tensor:
     index: int                  # 多输出共享 op 时的位置
     _computed: bool             # 求值标记 (值读门的判据)
 ```
+:::
 
+::: {.lang-en}
+```python
+class Op(NamedTuple):
+    fn: ArrayFn | MultiArrayFn        # backend function (replay target: shared by forward eval and mx.vjp)
+    outputs: tuple[Array, ...] = ()   # placeholder arrays for multi-output operators (shape reference); () sentinel for single output
+
+class Tensor:
+    __slots__ = ("_array", "inputs", "op", "index", "_computed")
+    _array: Array               # placeholder (shape known, value not yet computed, no deps) or true value
+    inputs: tuple[Tensor, ...]  # parents = the graph's edges (the only source of replay inputs)
+    op: Op | None               # None means leaf
+    index: int                  # position among outputs sharing one op
+    _computed: bool             # evaluation flag (the criterion of the value-read gate)
+```
+:::
+
+::: {.lang-zh}
 三个角色对应源码里的三个成员：
 
 | 角色 | 成员 | 数学含义 |
@@ -60,17 +118,53 @@ class Tensor:
 `Op` 不在公开 API 中——用户构造、读取、扩展算子时面对的都是函数（`lift` 的入口与出口都是函数）；公开的构造入口只有小写工厂 `tensor()`，它固化产出为叶子——建边只有 `lift` 一条路。公开类型宇宙因此只有一个类（`Tensor`，作为类型用于标注与判别）加四个类型构造（`PyTree` 与三个 Callable 形态，第 7 章在类型层回到这个划分）。
 
 值中心的关键收益是**可内省性**：任何一个中间 Tensor，你都能直接问它的形状（第 1 章的 $\bar v$ 是向量——`shape`/`dtype` 让余切的构造类型正确）、它的父节点、它的算子。教学框架尤其需要这一点——图不是黑盒。
+:::
 
-## 图藏在函数定义之下
+::: {.lang-en}
+The three roles correspond to three members in the source:
 
+| Role | Member | Mathematical meaning |
+|---|---|---|
+| Value | `_array` | Placeholder array (shape known, value not computed) or true value — `_computed` marks the stage |
+| Graph node | `inputs`, `op` | It remembers "which values through which operator produced me" |
+| Carrier of linear maps | built implicitly through references between Tensors | forward/_backward can traverse the graph |
+
+All information of the graph lives on the Tensor: `inputs` are the edges (pointing to parents), `op` points to the record of the operator call that produced this value. `Op(fn, outputs)` holds only two things: `fn` is the backend function, shared by forward evaluation and reverse `mx.vjp` as the replay target. Note that `Op` contains **neither gradients nor arguments** — the local derivative is never materialized; when needed, the VJP is invoked on the spot from `fn` and the current values of `inputs` (Chapter 1's "never materialize the Jacobian" holds at the data-structure level). Nor need arguments be stored: Tensors are immutable, `_array` is only ever replaced by a numerically identical true value (Chapter 5), so `[p._array for p in t.inputs]` is always the current form of that call's arguments — **the graph's edges are themselves the complete, replayable record**.
+
+`outputs` exists to answer one question only: **what each output looks like when a multi-output operator zero-pads on the way back**. The several outputs of an operator like `split` share one `Op`, distinguished by `index`; when the backward pass reaches one output, the cotangents of the sibling outputs must be zero-padded — padding needs each output's shape. And there is no path on the graph from an `Op` back to its output Tensors (Tensor references point upstream only); siblings cannot see one another, so the shape reference must be stored with the `Op`. The elements are placeholder arrays rather than shape tuples: at graph-construction time only metadata is settled (Chapter 5), placeholder and true value share the same shape identically, and the type matches `zeros_like`'s parameter. Single-output operators use the empty tuple as sentinel — `t._array` is itself the shape reference.
+
+`Op` is not in the public API — the user constructs, reads, and extends operators through functions alone (both the entrance and exit of `lift` are functions); the only public construction entrance is the lowercase factory `tensor()`, which fixes its product as a leaf — the only road to edge creation is `lift`. The public type universe therefore has exactly one class (`Tensor`, as a type for annotation and discrimination) plus four type constructors (`PyTree` and three Callable shapes; Chapter 7 returns to this partition at the type level).
+
+The key payoff of value-centricity is **introspectability**: for any intermediate Tensor you can directly ask its shape (Chapter 1's $\bar v$ is a vector — `shape`/`dtype` make cotangent construction type-correct), its parents, its operator. A teaching framework needs this above all — the graph is not a black box.
+:::
+
+## [图藏在函数定义之下]{.lang-zh-i}[The Graph Hides Beneath Function Definitions]{.lang-en-i} {#sec-graph-hidden}
+
+::: {.lang-zh}
 结构定了，等价转换的操作面是什么？用户从头到尾只做一件事——**写普通的函数复合**：
+:::
 
+::: {.lang-en}
+The structure is settled; what is the operating surface of the equivalence? From start to finish the user does exactly one thing — **write ordinary function composition**:
+:::
+
+::: {.lang-zh}
 ```python
 def loss_fn(v):
     h1 = ops.relu(v @ W1 + b1)
     return ops.sum((h1 @ W2 + b2 - y) ** 2)
 ```
+:::
 
+::: {.lang-en}
+```python
+def loss_fn(v):
+    h1 = ops.relu(v @ W1 + b1)
+    return ops.sum((h1 @ W2 + b2 - y) ** 2)
+```
+:::
+
+::: {.lang-zh}
 没有 Node、没有 add_edge、没有 trace 上下文。图的构建完全藏在算子调用之下：`@`、`+`、`ops.relu` 的每一次求值都经过 `lift` 的包装——wrap 输入、登记 `Op`、建立反向边（第 3 章拆开这台机器）。于是：
 
 **函数体是图的模板，调用是实例化**。`loss_fn` 定义的是一族图的形状；一次 `loss_fn(v0)` 在具体输入上展开一张 Wengert list——这正是函数 : 图 $= 1:N$ 的操作含义。同一个函数嗂不同输入、不同 batch 形状，得到不同的图实例。
@@ -80,61 +174,137 @@ def loss_fn(v):
 **共享子表达式自动成为 DAG**。`s = ops.exp(x); z = s * s` 里 `s` 是同一个 Tensor 对象，两条边指向同一节点——用户不写"复用"，复用是值语义的自然结果（汇聚现象在结构上免费出现，下一节展开它的反向后果）。
 
 这三条合起来就是第 3 章 DSL 的预告：**DSL 的语义 = "解释到图"**。用户书写的 Python 子集（函数复合 + 算子词汇表）被逐调用翻译成图——语言在明处，图在暗处。原则 B（图不可见）不是隐藏实现细节的权宜，而是这条等价转换的必然形态：图是函数调用的私产物，API 上自然没有它的位置。
+:::
 
-## 一张真实的图
+::: {.lang-en}
+No Node, no add_edge, no trace context. Graph construction hides entirely beneath operator calls: every evaluation of `@`, `+`, `ops.relu` passes through the `lift` wrapper — wrap the inputs, register the `Op`, build the backward edges (Chapter 3 takes this machine apart). Hence:
 
+**The function body is the graph's template; the call is its instantiation.** `loss_fn` defines the shape of a family of graphs; one `loss_fn(v0)` unfolds a Wengert list on concrete inputs — precisely the operational meaning of function : graph $= 1:N$. The same function fed different inputs, different batch shapes, yields different graph instances.
+
+**Control flow is concretized at instantiation.** The `if` and `while` in the body belong to Python; the graph does not know they exist — each call takes different branches, so each unfolds a different graph. The graph need not "support control flow", because it exists only after the call.
+
+**Shared subexpressions become a DAG automatically.** In `s = ops.exp(x); z = s * s`, `s` is one and the same Tensor object; two edges point to the same node — the user writes no "reuse"; reuse is the natural consequence of value semantics (confluence comes for free in the structure; the next section unfolds its backward consequences).
+
+Together these three points preview Chapter 3's DSL: **the semantics of the DSL = "interpret into the graph"**. The Python subset the user writes (function composition + the operator vocabulary) is translated into the graph call by call — the language in the open, the graph in the dark. Principle B (the graph is invisible) is not an expedient for hiding implementation details but the necessary shape of this equivalence: the graph is the private product of function calls, so it naturally has no place on the API.
+:::
+
+## [一张真实的图]{.lang-zh-i}[A Real Graph]{.lang-en-i} {#sec-real-graph}
+
+::: {.lang-zh}
 下面这张计算图与第 1 章的七算子表同构——两层 MLP 加交叉熵，softmax 在链条末端。**蓝框是叶子**（参数与数据，`op=None`），**空心圆是算子节点**；灰化的 $y$ 是标签，不参与回传。*前向*按调用顺序建图（琥珀色光环游走），*反向*从 $L$ 出发逆序回流（绿色，梯度到达参数叶时弹出 $\nabla$ 标记）：
+:::
 
-<iframe class="comp-graph" src="resources/mlp-graph.html" title="两层 MLP 计算图: 前向建图与反向余切回流" loading="lazy" scrolling="no"></iframe>
+::: {.lang-en}
+The computation graph below is isomorphic to Chapter 1's seven-operator table — a two-layer MLP with cross-entropy, softmax at the end of the chain. **Blue boxes are leaves** (parameters and data, `op=None`), **hollow circles are operator nodes**; the grayed-out $y$ is the label, not participating in backprop. *Forward* builds the graph in call order (the amber halo travels); *backward* flows back from $L$ in reverse order (green; a $\nabla$ marker pops when the gradient reaches a parameter leaf):
+:::
+
+<iframe class="comp-graph" src="resources/mlp-graph.html" title="两层 MLP 计算图: 前向建图与反向余切回流 / Two-layer MLP graph: forward construction and backward cotangent flow" loading="lazy" scrolling="no"></iframe>
 <style>
 .comp-graph { width: 100%; max-width: 900px; height: 260px; border: 0; display: block; margin: 1.2em auto; }
 </style>
 
-## 从链到图
+## [从链到图]{.lang-zh-i}[From Chain to Graph]{.lang-en-i} {#sec-chain-to-graph}
 
+::: {.lang-zh}
 第 1 章的式 (1.4) 在一条链上成立：每个节点恰有一个下游，余切逐拍向前转交。值图是 DAG，从链推广到图时会冒出三个新现象——它们是第 5 章反向引擎三个步骤的来源。
 
 **汇聚**。一个值被多个下游使用时，每条路径都会传回一份余切——这不是实现选择，是**全微分公式**的直接要求。对 $f\bigl(g_1(x), g_2(x), \ldots, g_n(x)\bigr)$（同一个 $x$ 经 $n$ 条支路进入 $f$），全微分给出
+:::
+
+::: {.lang-en}
+Eq. (1.4) of Chapter 1 holds on a chain: each node has exactly one consumer, and the cotangent is handed forward beat by beat. The value graph is a DAG, and generalizing from chain to graph raises three new phenomena — they are the origin of the three steps of the backward engine in Chapter 5.
+
+**Confluence.** When one value feeds multiple consumers, every path transmits back its own cotangent — this is not an implementation choice but the direct demand of the **total differential**. For $f\bigl(g_1(x), g_2(x), \ldots, g_n(x)\bigr)$ (the same $x$ entering $f$ through $n$ branches), the total differential gives
+:::
 
 $$
 \frac{df}{dx} \;=\; \sum_{i=1}^{n} \frac{\partial f}{\partial g_i} \cdot \frac{dg_i}{dx}
 $$
 
+::: {.lang-zh}
 反向引擎逐项实现这个和式：处理 $f$ 时，VJP 沿每条输出边各传回一份 $\frac{\partial f}{\partial g_i}\bar{f}$；各支路再乘上自己的局部导数继续回传；$x$ 处 $\oplus$ 把 $n$ 份加起来。导数不是哪一个 VJP 算出来的，是全部路径贡献的和。最小的例子 $f = x \cdot x$ 只是 $n=2$、$g_1 = g_2 = \mathrm{id}$ 的特例（两份 $x\bar{f}$ 相加得 $2x\bar{f}$）：
+:::
 
-<iframe class="confluence-fig" src="resources/confluence-graph.html" title="汇聚: 同一 x 的 n 条支路各传回一份余切, ⊙ 相加 (全微分)" loading="lazy" scrolling="no"></iframe>
+::: {.lang-en}
+The backward engine implements this sum term by term: when processing $f$, the VJP sends back one $\frac{\partial f}{\partial g_i}\bar{f}$ along each output edge; each branch multiplies in its own local derivative and keeps propagating; at $x$, $\oplus$ adds the $n$ contributions. The derivative is not computed by any single VJP — it is the sum of all paths' contributions. The minimal example $f = x \cdot x$ is just the special case $n=2$, $g_1 = g_2 = \mathrm{id}$ (two copies of $x\bar{f}$ summing to $2x\bar{f}$):
+:::
+
+<iframe class="confluence-fig" src="resources/confluence-graph.html" title="汇聚: 同一 x 的 n 条支路各传回一份余切, ⊙ 相加 (全微分) / Confluence: n branches of one x each return a cotangent, summed (total differential)" loading="lazy" scrolling="no"></iframe>
 <style>
 .confluence-fig { width: 100%; max-width: 680px; height: 420px; border: 0; display: block; margin: 1.2em auto; }
 </style>
 
+::: {.lang-zh}
 **无关分支**。对 $L = f(x) + g(y)$ 中的 $x$ 求导时，$g$ 整个分支与答案无关，不该生长——这就是可达集 $R$ 的剪枝：反向 DFS 只保留能到达求导目标的节点。
 
 **多输出**。一个算子产出多个值（如 `split`）时，前向图上是一个节点扇出多条输出边——多个输出 Tensor 共享同一个 `op`，以 `index` 区分位次。反向时每个输出各自从下游收余切；某一输出的余切缺席时按零计——$\mathrm{VJP}_{\mathrm{split}}$ 的余切输入必须与输出序列对齐，拼接成 $(\bar{a}, \mathbf{0})$ 这样的完整序列，才能得到输入侧的 $\bar{v}$：
+:::
 
-<iframe class="split-fig" src="resources/split-graph.html" title="多输出: 前向一入多出, 反向余切拼接" loading="lazy" scrolling="no"></iframe>
+::: {.lang-en}
+**Irrelevant branches.** When differentiating $x$ in $L = f(x) + g(y)$, the entire $g$ branch is irrelevant to the answer and should not grow — this is the pruning by the reachable set $R$: the backward DFS keeps only nodes that can reach the differentiation targets.
+
+**Multiple outputs.** When one operator produces several values (e.g. `split`), the forward graph is one node fanning out several output edges — several output Tensors share one `op`, distinguished by `index`. On the way back, each output receives its own cotangent from downstream; a missing cotangent counts as zero — the cotangent input of $\mathrm{VJP}_{\mathrm{split}}$ must align with the output sequence, spliced into a complete sequence like $(\bar{a}, \mathbf{0})$, to obtain the input-side $\bar{v}$:
+:::
+
+<iframe class="split-fig" src="resources/split-graph.html" title="多输出: 前向一入多出, 反向余切拼接 / Multiple outputs: one input fans out forward, cotangents splice backward" loading="lazy" scrolling="no"></iframe>
 <style>
 .split-fig { width: 100%; max-width: 700px; height: 415px; border: 0; display: block; margin: 1.2em auto; }
 </style>
 
+::: {.lang-zh}
 三个现象都不改变第 1 章的骨架：余切仍然沿逆拓扑序逐拍转交，只是转交时多了求和、剪枝、补零三条规则——它们如何进入算法，第 5 章把前向与反向两台引擎一起形式化。
+:::
 
-## 图的弱持有形态
+::: {.lang-en}
+None of the three phenomena changes Chapter 1's skeleton: the cotangent still travels beat by beat along the reverse topological order; the handover merely gains three rules — summation, pruning, zero-padding. How they enter the algorithm is formalized in Chapter 5, where the two engines — forward and backward — are written down together.
+:::
 
+## [图的弱持有形态]{.lang-zh-i}[The Weakly-Held Graph]{.lang-en-i} {#sec-weak-holding}
+
+::: {.lang-zh}
 值中心表示下没有"当前图"这个全局概念：图就是 Python 对象间的引用链，`t.inputs` 强引用父节点。图的**生死完全交给 Python 的引用计数**——一个中间值一旦没有任何人持有，它连同它的 `op` 一起消失。这带来两个直接后果：
 
 - 不需要 `zero_grad()`、不需要 `release_graph()`，也就没有忘记释放导致的内存泄漏（第 6 章会看到反面：持有输出即持有整条链）。
 - "图"这个术语在 tinyautograd 里只是**视图**：从任何 Tensor 出发往上游走，看到的是以它为根的子图。两个不相干的 Tensor 各自为根，互不可见。
+:::
 
-::: {.callout-tip title="为什么这让 MLX 成为合适的底座"}
+::: {.lang-en}
+Under the value-centric representation there is no global notion of a "current graph": the graph is a chain of references between Python objects, with `t.inputs` strongly referencing the parents. The graph's **life and death are left entirely to Python's reference counting** — the moment no one holds an intermediate value, it vanishes together with its `op`. Two immediate consequences:
+
+- No `zero_grad()`, no `release_graph()`, and therefore no memory leaks from forgotten releases (Chapter 6 shows the flip side: holding the output means holding the whole chain).
+- The very term "graph" is only a **view** in tinyautograd: walking upstream from any Tensor, you see the subgraph rooted at it. Two unrelated Tensors are each their own root, invisible to each other.
+:::
+
+::: {.callout-tip title="[为什么这让 MLX 成为合适的底座]{.lang-zh-i}[Why MLX Is a Fitting Foundation]{.lang-en-i}"}
+::: {.lang-zh}
 MLX 的 `mx.array` 本身就是"C++ 层的值中心表示"——惰性、带 primitive、求值后自动与图断开（第 5、6 章）。tinyautograd 在其上再立一层**显式的、Python 可见的**图：`Tensor._array` 之下是 MLX 的单步算子服务（shape 推导与 kernel 执行），`Tensor.op/inputs` 之上是图的全部结构与调度——第 5 章交代这条边界的精确划分。
 :::
 
-::: {.callout-important title="本章要点"}
+::: {.lang-en}
+MLX's `mx.array` is itself a "value-centric representation at the C++ layer" — lazy, carrying a primitive, automatically detached from the graph after evaluation (Chapters 5 and 6). tinyautograd erects on top of it a layer of **explicit, Python-visible** graph: below `Tensor._array` is MLX's single-step operator service (shape inference and kernel execution); above `Tensor.op/inputs` is the full structure and scheduling of the graph — Chapter 5 draws this boundary precisely.
+:::
+:::
+
+::: {.callout-important title="[本章要点]{.lang-zh-i}[Key Points]{.lang-en-i}"}
+::: {.lang-zh}
 图不需要一个"容器"，只需要每个值记得自己的**直接前驱与算子**（局部信息），逆拓扑序在需要时用一次 DFS 现场重建（全局结构）。这与链式法则的形式完全同构：法则本身就是"局部律 + 组合律"，数据结构照抄法则。
 :::
 
-::: {.callout-caution title="练习"}
+::: {.lang-en}
+The graph needs no "container"; it needs only that every value remembers its **immediate predecessors and its operator** (local information) — the reverse topological order is rebuilt on demand with one DFS (global structure). This is fully isomorphic to the form of the chain rule: the rule itself is "local law + composition law", and the data structure copies the rule.
+:::
+:::
+
+::: {.callout-caution title="[练习]{.lang-zh-i}[Exercises]{.lang-en-i}"}
+::: {.lang-zh}
 1. 画出的计算图：$y = \operatorname{sum}(x \cdot \operatorname{detach}(x))$，标出每个 Tensor 的 `inputs`/`op`，用 `reach` 集合解释为什么 $\partial y / \partial x = \operatorname{detach}(x)$ 而不是 $2x$。
 2. 写一个含 `if` 的 loss 函数，两个不同输入走不同分支。分别画出两次调用展开的图，验证"控制流在实例化时具体化"。
 3. `s = ops.exp(x); z = s * s` 与 `z = ops.exp(x) * ops.exp(x)` 展开的图有何不同？从节点数与反向计算量两方面比较，解释"共享子表达式自动成为 DAG"为什么是值语义的自然结果。
+:::
+
+::: {.lang-en}
+1. Draw the computation graph of $y = \operatorname{sum}(x \cdot \operatorname{detach}(x))$; mark each Tensor's `inputs`/`op`, and use the `reach` set to explain why $\partial y / \partial x = \operatorname{detach}(x)$ rather than $2x$.
+2. Write a loss function containing an `if`, with two inputs taking different branches. Draw the two unfolded graphs and verify that "control flow is concretized at instantiation".
+3. How do the graphs unfolded by `s = ops.exp(x); z = s * s` and `z = ops.exp(x) * ops.exp(x)` differ? Compare node count and backward work, and explain why "shared subexpressions become a DAG automatically" is the natural consequence of value semantics.
+:::
 :::

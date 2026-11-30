@@ -1,13 +1,26 @@
-# 自动微分 {#sec-chain-rule}
+# [自动微分]{.lang-zh-i}[Automatic Differentiation]{.lang-en-i} {#sec-chain-rule}
 
+::: {.lang-zh}
 训练一个神经网络，在数学上就是两件事：用函数表示网络，用导数更新参数。本章站在**函数视角**：网络是参数化函数族的一个元素 $f: \Theta \times X \to Y$，Layer/Module 只是复合 $f_k \circ \cdots \circ f_1$ 的人为切分——数学上不存在。自动微分（AD）的全部数学基础只有一条法则：链式法则。
+:::
 
-::: {.callout-important title="本章问题"}
+::: {.lang-en}
+Training a neural network is, mathematically, two things: represent the network as a function, and update the parameters with derivatives. This chapter takes the **function view**: the network is an element of a parameterized family $f: \Theta \times X \to Y$, and Layer/Module is merely a man-made slicing of the composition $f_k \circ \cdots \circ f_1$ — mathematically it does not exist. The entire mathematical foundation of automatic differentiation (AD) is a single rule: the chain rule.
+:::
+
+::: {.callout-important title="[本章问题]{.lang-zh-i}[The Question of This Chapter]{.lang-en-i}"}
+::: {.lang-zh}
 给定 $f: \mathbb{R}^n \to \mathbb{R}^m$，框架要为用户计算 $\nabla f$。链式法则给出的是"逐环节传导导数"的**组合规则**，那么每个环节上，框架真正需要计算的局部对象是什么？为什么最终落点是**向量-Jacobian 积**（VJP），而不是 Jacobian 矩阵本身？
 :::
 
-## 微分的三个层次
+::: {.lang-en}
+Given $f: \mathbb{R}^n \to \mathbb{R}^m$, the framework must compute $\nabla f$ for the user. The chain rule provides a **rule of composition** — "transmit the derivative link by link". On each link, what is the local object the framework actually needs to compute? And why does the final resting point turn out to be the **vector-Jacobian product** (VJP) rather than the Jacobian matrix itself?
+:::
+:::
 
+## [微分的三个层次]{.lang-zh-i}[Three Levels of Differentiation]{.lang-en-i} {#sec-ad-levels}
+
+::: {.lang-zh}
 对"求导数"这个任务，存在三种本质上不同的实现路线：
 
 1. **符号微分**：在表达式层面做变换，$\frac{d}{dx}(x^2 + 1) = 2x$。精确，但需要操作表达式树——函数一旦写成通用程序代码（含分支、循环、副作用），"表达式"就不存在了。
@@ -17,37 +30,85 @@
 3. **自动微分**：把函数分解为**局部导数已知的基本操作**序列，然后用链式法则把这些局部信息组装成整体导数。精确到机器精度，只调用函数 $O(1)$ 次。
 
 AD 的成立依赖一个前提——本书全部设计的出发点：
+:::
 
-::: {.callout-note title="前提（分解性）"}
+::: {.lang-en}
+For the task of "computing derivatives" there are three essentially different routes:
+
+1. **Symbolic differentiation** transforms expressions: $\frac{d}{dx}(x^2 + 1) = 2x$. Exact, but it requires an expression tree to manipulate — once the function is written as general program code (with branches, loops, side effects), the "expression" no longer exists.
+2. **Numerical differentiation** approximates with finite differences,
+   $$f'(x) \approx \frac{f(x+h) - f(x-h)}{2h}$$
+   It works for any callable, but precision is squeezed between floating-point truncation and rounding (large $h$: truncation error; small $h$: rounding noise), and an $n$-dimensional input requires $2n$ function calls.
+3. **Automatic differentiation** decomposes the function into a sequence of **primitive operations with known local derivatives**, then assembles those local pieces into the full derivative with the chain rule. Exact to machine precision, with only $O(1)$ calls to the function.
+
+AD rests on one premise — the starting point of this book's entire design:
+:::
+
+::: {.callout-note title="[前提（分解性）]{.lang-zh-i}[Premise (Decomposability)]{.lang-en-i}"}
+::: {.lang-zh}
 函数 $f$ 可以写成有限个基本操作的复合，且每个基本操作 $g$ 的**局部导数**（准确地说，局部导数与任一向量的乘积）是可计算的。
 :::
 
+::: {.lang-en}
+The function $f$ can be written as a composition of finitely many primitive operations, and for each primitive $g$ the **local derivative** — precisely, the product of the local derivative with any given vector — is computable.
+:::
+:::
+
+::: {.lang-zh}
 这个前提直接决定了第 3 章将出现的结构：框架必须掌握一个"基本操作词汇表"，且每个词都配有一个反向实现。用户写下的一切可微函数，都是这本词汇表的组合。
+:::
 
-## Jacobian 为什么不行
+::: {.lang-en}
+This premise directly determines the structure that appears in Chapter 3: the framework must own a **vocabulary of primitive operations**, with every word paired with a backward implementation. Every differentiable function the user writes is a combination drawn from this vocabulary.
+:::
 
+## [Jacobian 为什么不行]{.lang-zh-i}[Why the Jacobian Does Not Work]{.lang-en-i} {#sec-why-not-jacobian}
+
+::: {.lang-zh}
 对复合链 $f = f_k \circ \cdots \circ f_2 \circ f_1$，先定义**前向中间值**，给每一层的求值点一个名字：
+:::
+
+::: {.lang-en}
+For the composition chain $f = f_k \circ \cdots \circ f_2 \circ f_1$, first define the **forward intermediates**, giving each layer's evaluation point a name:
+:::
 
 $$
 x_0 = x, \qquad x_i = f_i(x_{i-1}), \qquad i = 1, \ldots, k
 $$
 
+::: {.lang-zh}
 于是 $f(x) = x_k$，嵌套的求值点全部展平。链式法则的教科书形式是一串 Jacobian 矩阵的乘积，每个矩阵在对应的中间值处取值：
+:::
+
+::: {.lang-en}
+Thus $f(x) = x_k$; the nested evaluation points are fully flattened. The textbook form of the chain rule is a product of Jacobian matrices, each evaluated at the corresponding intermediate:
+:::
 
 $$
 J_f(x) = J_{f_k}(x_{k-1}) \cdots J_{f_2}(x_1) \, J_{f_1}(x_0) \tag{1.1}
 $$
 
+::: {.lang-zh}
 矩阵乘法满足结合律，计算顺序是自由的。对式 (1.1) 存在两种本质上不同的策略，它们数学等价、代价各异。
 
 **沿前向方向**（走到哪算到哪）：每到第 $i$ 层，算出 $J_{f_i}(x_{i-1})$ 并乘进部分积 $P_i = J_{f_i} P_{i-1}$。好处是导数计算和前向求值天然同步，$x_{i-1}$ 用完即丢——不需要缓存中间激活。代价是中间部分积 $P_i$ 是 $d_i \times n$ 矩阵，当参数维度 $n$ 大时它不小。
 
 **沿反向方向**（先走完前向，再从后往前）：给反向一个种子 $\bar x_k$（标量损失下 $\bar L = 1$），逐层回传
+:::
+
+::: {.lang-en}
+Matrix multiplication is associative, so the order of evaluation is free. For Eq. (1.1) there are two essentially different strategies — mathematically equivalent, with different costs.
+
+**Along the forward direction** (compute as you go): at each layer $i$, compute $J_{f_i}(x_{i-1})$ and multiply it into the partial product $P_i = J_{f_i} P_{i-1}$. The benefit: derivative computation stays naturally in sync with the forward pass, and each $x_{i-1}$ can be discarded as soon as it is used — no caching of intermediate activations. The cost: the partial product $P_i$ is a $d_i \times n$ matrix, which is not small when the parameter dimension $n$ is large.
+
+**Along the reverse direction** (finish the forward pass first, then walk back): seed the reverse pass with $\bar x_k$ (for a scalar loss, $\bar L = 1$) and propagate back layer by layer,
+:::
 
 $$
 \bar x_{i-1} = J_{f_i}(x_{i-1})^\top \, \bar x_i \qquad i = k, k-1, \ldots, 1 \tag{1.2}
 $$
 
+::: {.lang-zh}
 每一拍只有矩阵转置乘向量，中间结果是 $d_i$ 维向量——比部分积矩阵轻。代价是必须缓存所有前向激活：$J_{f_i}^\top$ 在 $x_{i-1}$ 处求值，反向时要用。
 
 | | 中间数据 | 内存特征 |
@@ -58,26 +119,53 @@ $$
 机器学习的参数通常高维（$n$ 大），部分积矩阵太重，所以选择反向；代价是缓存激活——哪些前向值必须活到反向，就是这张表的推论。
 
 下图并置两种策略：上排沿前向方向连乘部分积，下排反向流水线逐拍回传。
+:::
 
-<iframe class="jc-fig" src="resources/jacobian-chain.html" title="Jacobian 连乘 (上) 与反向流水线 (下) 对比" loading="lazy" scrolling="no"></iframe>
+::: {.lang-en}
+Each step is only a transposed matrix times a vector; the intermediate is a $d_i$-dimensional vector — lighter than the partial-product matrices. The cost: all forward activations must be cached, because $J_{f_i}^\top$ is evaluated at $x_{i-1}$, which is needed on the way back.
+
+| | Intermediate data | Memory profile |
+|---|---|---|
+| Along forward | Partial-product matrix $d_i \times n$ | No activation caching, but the intermediates are not small |
+| Along reverse | Cotangent vector $\bar x_i \in \mathbb{R}^{d_i}$ | Caches all activations, but the intermediates are light |
+
+Machine-learning parameters are typically high-dimensional (large $n$), so the partial products are too heavy and reverse is chosen; the cost is caching activations — which forward values must live until the backward pass is a corollary of this very table.
+
+The figure below juxtaposes the two strategies: the top row accumulates partial products along the forward direction; the bottom row is the reverse pipeline, propagating beat by beat.
+:::
+
+<iframe class="jc-fig" src="resources/jacobian-chain.html" title="Jacobian 连乘 (上) 与反向流水线 (下) 对比 / Jacobian products (top) vs. reverse pipeline (bottom)" loading="lazy" scrolling="no"></iframe>
 <style>
 .jc-fig { width: 100%; max-width: 680px; height: 375px; border: 0; display: block; margin: 1.6em auto; }
 </style>
 
-## VJP 的运算形式
+## [VJP 的运算形式]{.lang-zh-i}[The Operational Form of the VJP]{.lang-en-i} {#sec-vjp-form}
 
+::: {.lang-zh}
 把式 (1.2) 的每一步单独命名。对基本操作 $g: \mathbb{R}^n \to \mathbb{R}^m$，定义它的**向量-Jacobian 积**（vector-Jacobian product）：
+:::
+
+::: {.lang-en}
+Name each step of Eq. (1.2) individually. For a primitive $g: \mathbb{R}^n \to \mathbb{R}^m$, define its **vector-Jacobian product**:
+:::
 
 $$
-\operatorname{VJP}_g(x, \bar y) = J_g(x)^\top \, \bar y, \qquad \bar y \in \mathbb{R}^m \to \text{结果} \in \mathbb{R}^n \tag{1.3}
+\operatorname{VJP}_g(x, \bar y) = J_g(x)^\top \, \bar y, \qquad \bar y \in \mathbb{R}^m \to \text{result} \in \mathbb{R}^n \tag{1.3}
 $$
 
+::: {.lang-zh}
 把式 (1.2) 的每一拍单独命名，就是 VJP 的迭代形式——沿前向的逆序，余切逐层向前转交：
+:::
+
+::: {.lang-en}
+Naming each beat of Eq. (1.2) individually yields the iterative form of the VJP — in the reverse order of the forward pass, cotangents are handed forward layer by layer:
+:::
 
 $$
 \bar{x}_{i-1} \;=\; \operatorname{VJP}_{f_i}(x_{i-1},\; \bar{x}_{i}) \qquad i = k, k-1, \ldots, 1 \tag{1.4}
 $$
 
+::: {.lang-zh}
 即：**反向传播 = 沿前向的逆序，逐个把余切喂给每个算子的 VJP**。式 (1.2) 的嵌套、上面的逐拍展开、式 (1.4) 的迭代，是同一件事的三种写法。
 
 以两层 MLP 的一小段为例：$z = aW$，用微分法推出。工具是矩阵微分三法则：
@@ -87,12 +175,26 @@ $$
 - **迹循环**：$\operatorname{tr}(ABC) = \operatorname{tr}(BCA)$（把微分项换到末位好提取）
 
 由 $dz = da \cdot W + a \cdot dW$ 与迹循环：
+:::
+
+::: {.lang-en}
+That is: **backpropagation = feeding the cotangent into each operator's VJP, one by one, in the reverse order of the forward pass**. The nesting of Eq. (1.2), the beat-by-beat expansion above, and the iteration of Eq. (1.4) are three spellings of the same thing.
+
+Take one small piece of the two-layer MLP, $z = aW$, and derive it with matrix differentials. The toolkit is three rules:
+
+- **Bridge**: $dL = \operatorname{tr}\!\left(\bar z^{\top} dz\right)$ (the correspondence between differentials and cotangents)
+- **Product rule**: $d(AB) = dA \cdot B + A \cdot dB$
+- **Trace rotation**: $\operatorname{tr}(ABC) = \operatorname{tr}(BCA)$ (rotate the differential term to the end for extraction)
+
+From $dz = da \cdot W + a \cdot dW$ and trace rotation:
+:::
 
 $$
 \operatorname{VJP}_{\operatorname{matmul}}\big((a, W),\, \bar z\big) = \big(\bar z\, W^\top,\; a^\top \bar z\big) \tag{1.5}
 $$
 
-一个 `matmul` 的 VJP 同时给出两个输入的余切增量——这正是不动 Jacobian、只动“Jacobian 乘向量”的收益。同样的方法逐算子推下去，对 `CE → softmax → add → matmul → relu → add → matmul` 的七算子网络，得到每个算子的 VJP：
+::: {.lang-zh}
+一个 `matmul` 的 VJP 同时给出两个输入的余切增量——这正是不动 Jacobian、只动"Jacobian 乘向量"的收益。同样的方法逐算子推下去，对 `CE → softmax → add → matmul → relu → add → matmul` 的七算子网络，得到每个算子的 VJP：
 
 | 算子 | VJP（输入 $\bar{\text{out}}$，输出各输入的余切） | 需要的前向值 |
 |---|---|---|
@@ -102,18 +204,46 @@ $$
 | matmul | 式 (1.5) | 另一输入（$a$ 或 $W$） |
 | relu | $\bar z = \bar a \odot \mathbb{1}\{z > 0\}$ | $z$ 的符号 |
 
-逐行看右列，出现一个每本 AD 教材都该讲、但很少讲的洞察——**哪些前向值必须保留到反向**。七个中间值里，必须活到反向的只有三个：$a_1$（第 4 步 $\bar W_2$ 要用）、$z_1$ 的符号（第 5 步 relu 要用）、$p$（前两步都要）。而线性算子（matmul/add）的**输出**在 VJP 公式里从不出现——可以最早释放。"前向激活占内存"的根源就在这张表里：**非线性算子的雅可比依赖前向输入/输出，故这些值必须保留到对应 VJP 被调用为止**。第 6 章惰性求值与图的寿命，正是这一事实在工程上的展开。
+逐行看右列，出现一个每本 AD 教材都该讲、但很少讲的洞察——**哪些前向值必须保留到反向**。七个中间值里，必须活到反向的只有三个：$a_1$（第 4 步 $\bar W_2$ 要用）、$z_1$ 的符号（第 5 步 relu 要用）、$p$（前两步都要）。而线性算子（matmul/add）的**输出**在 VJP 公式里从不出现——可以最早释放。"前向激活占内存"的根源就在这张表里：**非线性算子的雅可比依赖前向输入/输出，故这些值必须保留到对应 VJP 被调用为止**。第 5、6 章惰性求值与图的寿命，正是这一事实在工程上的展开。
+:::
 
-::: {.callout-tip title="为什么反向模式恰好匹配机器学习"}
+::: {.lang-en}
+A single `matmul` VJP yields the cotangent increments of both inputs at once — precisely the payoff of never materializing the Jacobian and only ever computing "Jacobian times a vector". Pushing the same method through operator by operator, for the seven-operator network `CE → softmax → add → matmul → relu → add → matmul`, we obtain each operator's VJP:
+
+| Operator | VJP (input $\bar{\text{out}}$, output: cotangent of each input) | Forward values needed |
+|---|---|---|
+| cross_entropy $-\langle y, \log p\rangle$ | $\bar p = -y/p$ | $p$ |
+| softmax | $\bar z = (\operatorname{diag}(p) - pp^\top)\,\bar p$ | $p$ |
+| add (bias) | $\overline{\text{mm}} = \bar z$; $\bar b = \bar z\,\mathbf{1}$ | none |
+| matmul | Eq. (1.5) | the other input ($a$ or $W$) |
+| relu | $\bar z = \bar a \odot \mathbb{1}\{z > 0\}$ | sign of $z$ |
+
+Reading the right column row by row reveals an insight that every AD textbook should teach but few do — **which forward values must survive until the backward pass**. Of the seven intermediates, only three must live that long: $a_1$ (needed for $\bar W_2$ in step 4), the sign of $z_1$ (needed for relu in step 5), and $p$ (needed in the first two steps). The **outputs** of the linear operators (matmul/add) never appear in their VJP formulas — they can be released earliest. The root of "forward activations eat memory" lies in this table: **the Jacobians of nonlinear operators depend on forward inputs/outputs, so those values must be retained until the corresponding VJP is called**. Chapters 5 and 6 — lazy evaluation and graph lifetime — are exactly the engineering unfolding of this fact.
+:::
+
+::: {.callout-tip title="[为什么反向模式恰好匹配机器学习]{.lang-zh-i}[Why Reverse Mode Fits Machine Learning]{.lang-en-i}"}
+::: {.lang-zh}
 损失是标量（$m = 1$），参数是高维（$n \gg 1$）。反向模式一次遍历得到**全部** $n$ 个偏导（$\bar y = 1$ 起步，一路 VJP 回来），代价与前向同阶。前向模式（JVP，$J v$ 方向）则一次只得一个方向导数——适合 $n \ll m$ 的场景。模式选择与损失形状的匹配，是 AD 框架的第一个、也是最深刻的一个设计决定。
 :::
 
-## 余切与原值同型
+::: {.lang-en}
+The loss is a scalar ($m = 1$) and the parameters are high-dimensional ($n \gg 1$). One reverse-mode sweep yields **all** $n$ partial derivatives (start from $\bar y = 1$ and VJP your way back) at a cost on the order of the forward pass. Forward mode (JVP, the $J v$ direction) yields a single directional derivative per sweep — suited to $n \ll m$. Matching the mode to the shape of the loss is the first and most profound design decision of an AD framework.
+:::
+:::
 
+## [余切与原值同型]{.lang-zh-i}[Cotangents Share the Shape of Values]{.lang-en-i} {#sec-cotangent-shape}
+
+::: {.lang-zh}
 式 (1.3) 里 VJP 的输入 $\bar y \in \mathbb{R}^m$、输出 $\in \mathbb{R}^n$——与 $y$、$x$ 的形状完全一致。这不是巧合而是结构事实：$\mathbb{R}^n$ 的对偶空间同构于 $\mathbb{R}^n$，余切就生活在与原值同构的空间里。于是线性映射（Jacobian）被**张量化**：它永远以"与某个向量的乘积"的形式出现，从不独立存在。工程含义——tinyautograd 的类型宇宙里没有 `Cotangent` 类、没有 `LinearMap` 类，余切就是 `Tensor`，`vjp` 返回 `PyTree[Tensor]`（第 7 章在类型层回到这一点）。
+:::
 
-## 从数学到框架职责
+::: {.lang-en}
+In Eq. (1.3) the VJP's input $\bar y \in \mathbb{R}^m$ and output $\in \mathbb{R}^n$ — exactly the shapes of $y$ and $x$. This is no coincidence but a structural fact: the dual space of $\mathbb{R}^n$ is isomorphic to $\mathbb{R}^n$, so cotangents live in a space isomorphic to that of the values. Consequently the linear maps (Jacobians) are **tensorized**: they always appear as "multiplied by some vector", never standing alone. The engineering consequence: tinyautograd's type universe has no `Cotangent` class and no `LinearMap` class — the cotangent simply is a `Tensor`, and `vjp` returns `PyTree[Tensor]` (Chapter 7 returns to this at the type level).
+:::
 
+## [从数学到框架职责]{.lang-zh-i}[From Mathematics to Framework Duties]{.lang-en-i} {#sec-math-to-duties}
+
+::: {.lang-zh}
 把式 (1.4) 的要求翻译成框架的职责清单，就得到了后续每一章的目录：
 
 | 数学要求 | 框架职责 | 章 |
@@ -123,13 +253,40 @@ $$
 | 余切 $\bar y$ 从哪来 | 用户提供目标函数，框架包装成 `grad` | 4 |
 | $\bar v$ 是向量不是矩阵 | 全程只有 array 运算，无矩阵物化 | 6 |
 | 分解性前提 | 词汇表必须可扩展、且类型契约可检查 | 3, 7 |
+:::
 
-::: {.callout-important title="本章要点"}
+::: {.lang-en}
+Translating the requirements of Eq. (1.4) into a duty list for the framework yields the table of contents for every chapter that follows:
+
+| Mathematical requirement | Framework duty | Ch. |
+|---|---|---|
+| "Reverse of forward" requires knowing the operation sequence | Values must carry their own provenance — graph structure | 2 |
+| Each $g_i$ needs a VJP | A vocabulary, plus a backward implementation for every word (`lift`) | 3 |
+| Where the cotangent $\bar y$ comes from | The user supplies the target function; the framework wraps it as `grad` | 4 |
+| $\bar v$ is a vector, not a matrix | Array operations only, throughout — no materialized matrices | 6 |
+| The decomposability premise | The vocabulary must be extensible, and its type contracts checkable | 3, 7 |
+:::
+
+::: {.callout-important title="[本章要点]{.lang-zh-i}[Key Points]{.lang-en-i}"}
+::: {.lang-zh}
 自动微分的实现形式是：**链式法则（组合律） + 每个基本操作的 VJP（局部律）**。Jacobian 矩阵从不出现——出现的只有"转置乘向量"这一种运算。框架的一切结构——图、算子、梯度 API——都是这两条律的工程投影。
 :::
 
-::: {.callout-caution title="练习"}
+::: {.lang-en}
+Automatic differentiation, as implemented, is: **the chain rule (the rule of composition) + a VJP for every primitive (the local rule)**. The Jacobian matrix never appears — the only operation that ever appears is "transposed-matrix times vector". Every structure of the framework — the graph, the operators, the gradient API — is the engineering projection of these two rules.
+:::
+:::
+
+::: {.callout-caution title="[练习]{.lang-zh-i}[Exercises]{.lang-en-i}"}
+::: {.lang-zh}
 1. 设 $g(x) = xW$（$x \in \mathbb{R}^{b \times d_{\mathrm{in}}}$），写出 $\operatorname{VJP}_g$。提示：对两个输入分别求，注意批次维只是并行的 $b$ 个独立 VJP。
 2. 数值微分需要 $2n$ 次函数调用才能拼出 $\nabla_x L$；说明反向模式在"单次前向 + 单次反向"内完成，并说明为什么反向的每一步仍是 $O(\text{该算子的前向代价})$。
 3. 前向模式（JVP）在什么场景下优于反向模式？构造一个 $n \le 3, m \ge 1000$ 的具体例子。
+:::
+
+::: {.lang-en}
+1. Let $g(x) = xW$ with $x \in \mathbb{R}^{b \times d_{\mathrm{in}}}$; write out $\operatorname{VJP}_g$. Hint: derive for each input separately; the batch dimension is just $b$ independent VJPs in parallel.
+2. Numerical differentiation needs $2n$ function calls to assemble $\nabla_x L$. Show that reverse mode finishes within "one forward + one backward", and explain why each backward step still costs $O(\text{that operator's forward cost})$.
+3. In what setting does forward mode (JVP) beat reverse mode? Construct a concrete example with $n \le 3, m \ge 1000$.
+:::
 :::
