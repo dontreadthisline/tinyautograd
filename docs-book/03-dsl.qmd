@@ -1,11 +1,11 @@
 # [算子与表达式]{.lang-zh-i}[Operators and expressions]{.lang-en-i} {#sec-dsl}
 
 ::: {.lang-zh}
-在 `x * x` 上设一个断点，从 `Tensor.__mul__` 走到 `_bin`，再进入 `ops.mul`。最后一步有些特别。在 [ops.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) 里找不到 `def mul`，只找到 `mul = lift(mx.multiply)`。本章研究的这门小语言（DSL），语法借自 Python，算子由这样的赋值定义。
+在 `x * x` 上设一个断点，从 `Tensor.__mul__` 走到 `_bin`，再进入 `ops.mul`。最后一步有些特别。在 [`ops.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) 里找不到 `def mul`，只找到 `mul = lift(mx.multiply)`。本章研究的这门小语言（DSL），语法借自 Python，算子由这样的赋值定义。
 :::
 
 ::: {.lang-en}
-Step through `x * x` from `Tensor.__mul__` to `_bin` and then `ops.mul`. In [ops.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) you will find `mul = lift(mx.multiply)` where you might expect `def mul`. This small domain-specific language (DSL) uses Python syntax and defines operators through assignments like this one.
+Step through `x * x` from `Tensor.__mul__` to `_bin` and then `ops.mul`. In [`ops.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) you will find `mul = lift(mx.multiply)` where you might expect `def mul`. This small domain-specific language (DSL) uses Python syntax and defines operators through assignments like this one.
 :::
 
 ## [一次参数更新]{.lang-zh-i}[One parameter update]{.lang-en-i} {#sec-dsl-writing}

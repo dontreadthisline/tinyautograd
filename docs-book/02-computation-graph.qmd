@@ -24,13 +24,13 @@ assert u.inputs[0] is v.inputs[1]
 ::: {.lang-zh}
 画图时，给 `x`、`u`、`v` 各画一个点。乘法的两个输入位置都指向 `x`。如果把 `inputs` 改成集合，画面看似清爽了，乘法就少了一个实参。遍历时可以按节点身份去重，调用函数时必须保留顺序和重复项。
 
-下面摘自 [tensor.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py)。`Op` 保存能再次调用的函数。导数在具体输入处才有意义，这里还没有存任何雅可比矩阵。
+下面摘自 [`tensor.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py)。`Op` 保存能再次调用的函数。导数在具体输入处才有意义，这里还没有存任何雅可比矩阵。
 :::
 
 ::: {.lang-en}
 Draw one node each for `x`, `u` and `v`. Both operand positions of the product refer to `x`. Replacing `inputs` with a set would lose an argument. A traversal can visit each node once, but a function call must preserve argument order and multiplicity.
 
-This excerpt from [tensor.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py) stores a callable in `Op`. The derivative depends on its evaluation point. No Jacobian is stored here.
+This excerpt from [`tensor.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py) stores a callable in `Op`. The derivative depends on its evaluation point. No Jacobian is stored here.
 :::
 
 ```python

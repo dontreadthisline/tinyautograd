@@ -78,11 +78,11 @@ The unused `spare` maps to `None`. Adding `+ p["spare"] * 0.` gives a zero tenso
 ::: {.lang-zh}
 | 源码 | 负责的工作 |
 |---|---|
-| [tensor.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py) | 构造张量、保存依赖、读取值 |
-| [ops.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) 与 `random.py` | 包装数组操作、构造叶子和抽样 |
-| [runtime.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py) | 前向重放、`detach` 和 `no_grad` |
-| [autograd.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py) | 选择目标、剪枝、回传 |
-| [pytree.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/pytree.py) | 提取张量，按模板填回结果 |
+| [`tensor.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py) | 构造张量、保存依赖、读取值 |
+| [`ops.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) 与 `random.py` | 包装数组操作、构造叶子和抽样 |
+| [`runtime.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py) | 前向重放、`detach` 和 `no_grad` |
+| [`autograd.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py) | 选择目标、剪枝、回传 |
+| [`pytree.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/pytree.py) | 提取张量，按模板填回结果 |
 
 绑定 MLX 的位置也值得看一眼。`ops.py` 直接引用 `mx.add` 等函数，`tensor.py` 则定义数组类型和 `mx_vjp` 等别名。换后端时，除了算子，还要处理数组构造、类型检查、求值和局部求导。只改导入语句无法保证这些行为一致。
 
@@ -92,11 +92,11 @@ The unused `spare` maps to `None`. Adding `+ p["spare"] * 0.` gives a zero tenso
 ::: {.lang-en}
 | Source | Responsibility |
 |---|---|
-| [tensor.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py) | Construction, dependencies and value reads |
-| [ops.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) and `random.py` | Array wrappers, leaves and random draws |
-| [runtime.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py) | Forward replay, `detach` and `no_grad` |
-| [autograd.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py) | Target selection, pruning and propagation |
-| [pytree.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/pytree.py) | Extracting tensors and rebuilding results |
+| [`tensor.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py) | Construction, dependencies and value reads |
+| [`ops.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) and `random.py` | Array wrappers, leaves and random draws |
+| [`runtime.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py) | Forward replay, `detach` and `no_grad` |
+| [`autograd.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py) | Target selection, pruning and propagation |
+| [`pytree.py`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/pytree.py) | Extracting tensors and rebuilding results |
 
 Backend bindings span two files. `ops.py` references functions such as `mx.add` directly, while `tensor.py` defines the array type and aliases such as `mx_vjp`. A backend change must cover construction, type checks, evaluation and local derivatives as well as arithmetic.
 
