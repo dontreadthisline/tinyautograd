@@ -85,6 +85,7 @@ ul.task-list li { margin: 0.3em 0; }
 body { background-color: var(--ia-bg); }
 a { color: var(--ia-accent); }
 a:hover { color: var(--ia-accent-deep); }
+#sec-about-structure td a { text-decoration: none; }
 h2 { border-bottom-color: var(--ia-border); }
 table.table, table {
   border-top: 2px solid var(--ia-accent);
