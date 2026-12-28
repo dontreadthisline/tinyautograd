@@ -1,87 +1,74 @@
-# [关于这本书]{.lang-zh-i}[About This Book]{.lang-en-i} {#sec-about .unnumbered}
+# [关于这本书]{.lang-zh-i}[About this book]{.lang-en-i} {#sec-about .unnumbered}
 
 ::: {.lang-zh}
-这是一本 autograd 框架的设计记录。解剖对象是约七百行的真实代码 tinyautograd：从链式法则出发，走到计算图、DSL、Python 接口、惰性求值，最后到类型签名。全书只有一个论题：
-
-> 设计决策是数学结构的工程后果。
-
-为什么反向模式永不物化 Jacobian？为什么 Tensor 一身三职：值、图节点、线性映射载体？为什么随机源必须独立成模块？为什么 no_grad 在 PyTorch 是用户必写的 API，在 MLX 根本不存在？答案都藏在表示法本身——API 面是表示法的投影，这条论断在接口一章立论，在图的寿命一章得到最深的验证。
-
-读它的前提只有一个：你用过深度学习框架，想看清每个决定的来处。代码刻意保持最小，六百行的体量允许每个设计决策被单独暴露在光下。书中只摘核心片段，完整源码链接到仓库，片段与源码一一对应。
+先猜一个数。把 3 的平方加上 3，结果是 12。如果输入再大一点，结果会变得多快？
 :::
 
 ::: {.lang-en}
-This book is a design record of an autograd framework. The specimen under dissection is tinyautograd, roughly seven hundred lines of real code: starting from the chain rule, through computation graphs, the DSL, the Python interface, lazy evaluation, and finally type signatures. The whole book has a single thesis:
-
-> Design decisions are engineering consequences of mathematical structure.
-
-Why does reverse mode never materialize the Jacobian? Why does Tensor play three roles at once — value, graph node, carrier of linear maps? Why must the random sources live in a module of their own? Why is `no_grad` an API users must write in PyTorch, yet one that does not exist at all in MLX? The answers hide in the representation itself — the API surface is a projection of the representation. That claim is staked out in the interface chapter, and verified most deeply in the chapter on graph lifetime.
-
-There is exactly one prerequisite for reading: you have used a deep learning framework and want to see where each decision comes from. The code is deliberately minimal; at six hundred lines, every design decision can be individually exposed to the light. The book quotes only core fragments; the full source is linked to the repository, and fragments correspond to it one to one.
+Start with the square of 3 and add 3. The result is 12. How fast does that result change if the input increases slightly?
 :::
 
-## [全书结构：一条因果链]{.lang-zh-i}[Structure: One Causal Chain]{.lang-en-i} {#sec-about-structure}
+```{.python .book-example}
+from tinyautograd import Tensor, value_and_grad
 
-::: {.lang-zh}
-同一个神经网络，在工程师眼里是层与模块，在数学上是复合函数，在机器上是计算图，在代码里是一门 DSL。前三章为表示部，逐次切换这四个视角；后四章为实现部，把表示做成真实框架。每一章都在解决上一章留下的最后一个问题：
+def f(x):
+    return x * x + x
 
-| 章 | 视角/专题 | 接过的问题 | 留给下一章 |
-|---|---|---|---|
-| 1 | 自动微分 | 导数的计算形式是什么 | 逆序传导要求顺序被记住 |
-| 2 | 计算图 | 图如何生长、长在哪里 | 图必须能被书写 |
-| 3 | DSL | 图如何被书写 | 语言必须面向用户 |
-| 4 | 接口 | API 面由什么决定 | eval 承诺的求值语义如何兑现 |
-| 5 | 惰性求值 | 图如何变成计算 | 求值之后，图何去何从 |
-| 6 | 图的寿命 | 图的生死由谁管理 | 边界如何写进签名 |
-| 7 | 类型系统 | 契约如何静态化 | 收束 |
-
-阅读时可以带着三条贯穿线索：
-
-1. **三条同构**：网络、函数、图、DSL。前三章的骨架，每章开场完成一次视角切换。
-2. **门与出口**：DSL 内外边界的各种形态。求值门与读取出口、图的生死、静态类型边界，同一主题的三次变奏。
-3. **意图判据**：API 是不可推断意图的表达通道。detach 表达算法定义中的显式语义，lift 是补齐算子词汇的唯一通道，no_grad 是性能意图，在求值即断链的表示法下消失。
-
-各章自含，可从任何一章进入。
-:::
-
-::: {.lang-en}
-The same neural network is, to an engineer, layers and modules; in mathematics, a composite function; on the machine, a computation graph; in code, a DSL. The first three chapters form the representation half, rotating through these four views; the last four form the implementation half, turning the representation into a real framework. Each chapter solves the last problem left behind by the previous one:
-
-| Ch | View / topic | Inherits | Leaves for the next |
-|---|---|---|---|
-| 1 | Automatic differentiation | What is the computational form of the derivative | Reversed transfer requires the order to be remembered |
-| 2 | Computation graph | How the graph grows, and where it lives | The graph must be writable |
-| 3 | DSL | How the graph is written | The language must face the user |
-| 4 | Interface | What determines the API surface | How the semantics promised by `eval` are honored |
-| 5 | Lazy evaluation | How the graph becomes computation | After evaluation, where does the graph go |
-| 6 | Graph lifetime | Who manages the life and death of the graph | How the boundary is written into signatures |
-| 7 | Type system | How contracts become static | Closure |
-
-Keep three threads in mind while reading:
-
-1. **Three isomorphisms**: network, function, graph, DSL — the skeleton of the first three chapters; each chapter opens with one switch of viewpoint.
-2. **Gates and exits**: the many shapes of the boundary between inside and outside the DSL. The evaluation gate and the read exits, the life and death of the graph, the static type boundary — three variations on one theme.
-3. **The intent criterion**: the API is the channel for expressing intents that cannot be inferred. `detach` expresses explicit semantics in the definition of an algorithm; `lift` is the only channel for extending the operator vocabulary; `no_grad` is a performance intent that disappears under a representation where evaluation severs the graph.
-
-Each chapter is self-contained; you may enter from any of them.
-:::
-
-## [代码与运行]{.lang-zh-i}[Code and Running]{.lang-en-i} {#sec-about-code}
-
-::: {.lang-zh}
-```bash
-git clone https://github.com/dontreadthisline/tinyautograd && cd tinyautograd
-uv run pytest tests/ -q         # 26 个测试: 前向/反向对拍 MLX, 端到端收敛
-uv run python examples/demo.py  # 两层 MLP 训练
-just all                        # 测试 + 构建本书 + 固定端口预览
+value, slope = value_and_grad(f)(Tensor(3.0))
+print(value.item(), slope.item())  # 12.0 7.0
 ```
+
+::: {.lang-zh}
+手算很快，$2x+1$ 在 3 处等于 7。但程序里谁知道有个 2？把乘号两边分别盖住一次。左边变一点，右边的 3 就是这一路的斜率。换一边，又得到 3。末尾那个加号还带来 1。三份贡献落在同一个输入上，才有了 7。
+
+沿着这个例子往下读，会遇到两个分工明确的地方。MLX 负责算出乘法这一步的两个局部导数。tinyautograd 负责认出这两处输入是同一个对象，还得等末尾加法的贡献一起算进去。
 :::
 
 ::: {.lang-en}
-```bash
-git clone https://github.com/dontreadthisline/tinyautograd && cd tinyautograd
-uv run pytest tests/ -q         # 26 tests: forward/backward checked against MLX, end-to-end convergence
-uv run python examples/demo.py  # two-layer MLP training
-just all                        # tests + build this book + preview on a fixed port
-```
+On paper, $2x+1$ gives 7 at 3. Where does the 2 come from in the program? Hold one operand of the multiplication fixed. The slope with respect to the other is 3. Swap sides and you get another 3. The final addition contributes 1.
+
+MLX computes the two local contributions for the multiplication. tinyautograd recognizes that both operands refer to the same object and adds their contributions to the one from the addition.
 :::
+
+## [从哪一章读起]{.lang-zh-i}[Where to start]{.lang-en-i} {#sec-about-structure}
+
+::: {.lang-zh}
+| 想弄清的问题 | 章节 | 对照源码 |
+|---|---|---|
+| 一次反传能算出什么？ | [自动微分](01-chain-rule.qmd) | `_single_step_vjp` |
+| 同一个变量出现三次，图里有几个节点？ | [计算图](02-computation-graph.qmd) | `Tensor.inputs` |
+| 写一个乘号，谁记下了这条边？ | [算子与表达式](03-dsl.qmd) | `ops.lift` |
+| 只求一组参数的梯度，怎么指定？ | [接口设计](04-api.qmd) | `value_and_grad` |
+| 读形状和读数值分别触发哪些计算？ | [惰性求值](05-lazy.qmd) | `runtime.eval` |
+| 更新一次权重，旧参数还能释放吗？ | [图的寿命](06-graph-lifetime.qmd) | `detach`、`no_grad` |
+| 类型正确的程序为什么仍可能求导失败？ | [类型系统](07-types.qmd) | `PyTree`、`substitute` |
+:::
+
+::: {.lang-en}
+| Question | Chapter | Source |
+|---|---|---|
+| What does one reverse pass compute? | [Automatic differentiation](01-chain-rule.qmd) | `_single_step_vjp` |
+| How many nodes represent three uses of one variable? | [Computation graphs](02-computation-graph.qmd) | `Tensor.inputs` |
+| Who records an edge when you type a multiplication sign? | [Operators and expressions](03-dsl.qmd) | `ops.lift` |
+| How do you select a group of parameters? | [API design](04-api.qmd) | `value_and_grad` |
+| What work does a shape or value read trigger? | [Lazy evaluation](05-lazy.qmd) | `runtime.eval` |
+| Can old parameters be released after an update? | [Graph lifetime](06-graph-lifetime.qmd) | `detach`, `no_grad` |
+| Why can differentiation fail after type checking? | [Types](07-types.qmd) | `PyTree`, `substitute` |
+:::
+
+## [运行示例]{.lang-zh-i}[Running the examples]{.lang-en-i} {#sec-about-code}
+
+::: {.lang-zh}
+项目使用 Python 3.14 或更高版本，需要能运行 MLX 的环境。先跑测试，然后打开 `examples/demo.py`。其中 `demo1` 训练两层网络，`demo3` 单独算一次向量与雅可比矩阵的乘积。书中讨论的是当前实现的一阶导数。
+:::
+
+::: {.lang-en}
+Use Python 3.14 or later on a platform supported by MLX. Run the tests and open `examples/demo.py`. The first example trains a two-layer network. The second computes a single vector–Jacobian product. This book covers first-order differentiation in the current implementation.
+:::
+
+```bash
+git clone https://github.com/dontreadthisline/tinyautograd
+cd tinyautograd
+uv run --frozen pytest -q
+uv run --frozen python examples/demo.py
+```

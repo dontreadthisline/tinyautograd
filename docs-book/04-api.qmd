@@ -1,171 +1,124 @@
-# [接口设计]{.lang-zh-i}[Interface Design]{.lang-en-i} {#sec-api}
+# [接口设计]{.lang-zh-i}[API design]{.lang-en-i} {#sec-api}
 
 ::: {.lang-zh}
-前三章完成了三次视角切换：网络是函数，函数展开为图，图被 DSL 书写——**表示已经完成**。从本章起全书转入第二部分：把这门 DSL 做成真实框架的工程决策。第一个决策是它的用户面：控制面板上放哪些名字。tinyautograd 的门面极小，但这个清单不是随手写的。本章给出判定每个名字去留的统一理论。
+拿到一个训练函数，先看它返回什么。若损失已经压成一个数，可以直接问梯度。若保留每个样本的损失，还得指定要怎样合并它们。一行 `mean` 看起来很小，却替反向传播选好了起点。
 :::
 
 ::: {.lang-en}
-The first three chapters completed three switches of view: the network is a function, the function unfolds into a graph, the graph is written by the DSL — **the representation is complete**. From this chapter the book turns to its second half: the engineering decisions that turn this DSL into a real framework. The first decision is its user-facing surface: which names go on the control panel. tinyautograd's facade is tiny, but the list was not scribbled casually. This chapter gives the unified theory for judging which names stay and which go.
+Look first at the return value. A scalar loss already defines the quantity to differentiate. Per-example losses leave a choice of how to combine them. A single call to `mean` makes that choice for the backward pass.
 :::
 
-::: {.callout-important title="[本章问题]{.lang-zh-i}[The Question of This Chapter]{.lang-en-i}"}
+## [应该调用哪一个函数]{.lang-zh-i}[Choosing a function]{.lang-en-i} {#sec-intent}
+
 ::: {.lang-zh}
-API 是"不可推断意图"的表达通道。用户的哪些意图是框架原理上猜不到、必须给地方写下来的？哪些意图可以通过设计让框架自动对齐，从而让对应的 API 消失？
+| 调用 | 何时执行目标函数 | 得到什么 |
+|---|---|---|
+| `grad(f)` | 再传入实参时 | 一个返回梯度的函数 |
+| `value_and_grad(f)` | 再传入实参时 | 一个返回原值和梯度的函数 |
+| `vjp(f, primals, cotangents)` | 本次调用 | 原输出和输入余切 |
+
+前两项共用 `value_and_grad` 的实现。它检查 `isinstance(out, Tensor)` 和 `out.size == 1`，再用标量 1 作种子。这个检查只数元素，不能保证任意单元素形状都适配后端。训练代码最好明确归约为零维张量。
 :::
 
 ::: {.lang-en}
-The API is the channel for expressing intents that **cannot be inferred**. Which user intents are in principle unguessable by the framework and must be given a place to be written down? Which intents can be auto-aligned by design, so that the corresponding API disappears?
-:::
-:::
+| Call | When does the target run? | Result |
+|---|---|---|
+| `grad(f)` | When given arguments later | Function returning gradients |
+| `value_and_grad(f)` | When given arguments later | Function returning the value and gradients |
+| `vjp(f, primals, cotangents)` | During this call | Original output and input cotangents |
 
-## [意图可否推断]{.lang-zh-i}[Can the Intent Be Inferred?]{.lang-en-i} {#sec-intent}
-
-::: {.lang-zh}
-把门面上的动词逐个问一遍"框架能不能自动推断用户的这个意图"：
-
-| 动词 | 表达的意图 | 可否自动推断 | 依据 |
-|---|---|---|---|
-| `grad`/`value_and_grad` | 我要梯度 | 调用点即声明 | 语法位置自含 |
-| `eval` | 现在算账 | 惰性求值必须有显式门 | 第 5 章 |
-| `detach` | 此处梯度恒为零 | **不可**（算法定义，写在论文里不在代码里） | 语义须显式书写 |
-| `no_grad` | 这段不要图 | **取决于表示法** | 第 6 章 |
-| `lift` | 新算子 | **不可**（算子词汇表不可能预先完备；源无此问题，`tensor()` 构造即得） | 第 3 章 |
-| `tensor` | 造值（源） | 无需推断：造值没有正确性风险 | 第 3 章 |
-| `ops` | （词汇表本身） | 用户书写语言 | 第 3 章 |
-
-两类"不可"值得展开。
-
-**`detach` 的语义无法推断。** "这个子表达式的梯度恒为零"是 BYOL、DQN target、policy gradient 的**算法定义**——框架无法从代码形状推断。它必须在函数体内、子表达式粒度上可写（`ops.exp(detach(x)) * x` 的断点位置即语义本身），且没有组合子能等价替代。所以任何框架都有它：`torch.detach`、`mx.stop_gradient`、`jax.lax.stop_gradient`。
-
-**算子词汇表不可能完备。** 后端算子集是移动目标，用户域永远有预置外操作。遇到词汇外的操作只有三条路：断链绕行（梯度残废）、代理求导（`lift`——后端 AD 信任任意 `fn`）、手写 VJP（更重的扩展点，tinyautograd 不提供，因为 MLX 层已代劳）。只要选定"代理求导"，这个门就必须公开可达。
+The first two share the implementation of `value_and_grad`. It checks `isinstance(out, Tensor)` and `out.size == 1` and seeds the reverse pass with a scalar 1. Element count alone does not guarantee backend shape compatibility. Reduce training losses to rank zero explicitly.
 :::
 
-::: {.lang-en}
-Run through the verbs on the facade, asking one by one "can the framework automatically infer this intent of the user?":
+```{.python .book-example}
+from tinyautograd import Tensor, grad, ops, vjp
 
-| Verb | Intent expressed | Auto-inferable? | Ground |
-|---|---|---|---|
-| `grad`/`value_and_grad` | I want gradients | The call site is the declaration | Syntax position is self-contained |
-| `eval` | Settle now | Lazy evaluation demands an explicit gate | Ch. 5 |
-| `detach` | Gradient is zero here | **No** (part of the algorithm's definition — written in the paper, not in the code) | Semantics must be written explicitly |
-| `no_grad` | No graph in this region | **Depends on the representation** | Ch. 6 |
-| `lift` | A new operator | **No** (the operator vocabulary can never be complete in advance; sources have no such problem — `tensor()` construction suffices) | Ch. 3 |
-| `tensor` | Produce a value (source) | No inference needed: producing values carries no correctness risk | Ch. 3 |
-| `ops` | (the vocabulary itself) | The user's written language | Ch. 3 |
-
-Two kinds of "no" deserve elaboration.
-
-**The semantics of `detach` cannot be inferred.** "The gradient of this subexpression is identically zero" is part of the **definition of the algorithm** in BYOL, DQN targets, and policy gradients — the framework cannot infer it from the shape of the code. It must be writable inside the function body, at subexpression granularity (the break point in `ops.exp(detach(x)) * x` is the semantics itself), and no combinator can substitute for it. Hence every framework has it: `torch.detach`, `mx.stop_gradient`, `jax.lax.stop_gradient`.
-
-**The operator vocabulary cannot be complete.** The backend's operator set is a moving target, and the user's domain always has operations beyond the presets. Meeting an out-of-vocabulary operation leaves three roads: break the chain and detour (gradients crippled), proxy differentiation (`lift` — the backend AD trusts any `fn`), or hand-written VJPs (a heavier extension point, which tinyautograd does not provide because the MLX layer already provides it). Once "proxy differentiation" is chosen, this gate must be publicly reachable.
-:::
-
-## [决策记录]{.lang-zh-i}[Decision Record]{.lang-en-i} {#sec-decisions}
-
-::: {.lang-zh}
-本框架的 API 形状由一张决策表固定，几条关键拍板：
-
-- **API-1**：反向为函数式变换（`vjp`/`grad`/`value_and_grad`），Tensor 上无 `.backward()`/`.grad`/`requires_grad`/`zero_grad()`——PyTorch 的四大状态动词全部不存在，因为它们管理的对象（全局图、累积梯度）在值中心表示下不存在。
-- **API-2**：算子全部为模块函数（`ops.*`），无方法链；Tensor 上只保留中缀魔法方法、元数据 property 与 DSL 出口（`item/tolist/numpy`）。
-- **D1**：`random.*` 产出调用时刻定值的常量叶子，per-call 采样，不做 JAX 式显式 key——下文的 `random` 出走保留了这一决策。
-- **API-4**：底层直接绑定 MLX，算子静态定义（`add = lift(mx.add)` 一行一个）——词汇表即契约，见下节。
-- **API-5**：公开构造走小写工厂 `tensor()`，固化产出为叶子；`Tensor` 类仅作类型用于标注与判别，`Op` 不导出——建边的唯一路径是 `lift`。
-:::
-
-::: {.lang-en}
-The framework's API shape is fixed by a decision table; the key rulings:
-
-- **API-1**: the backward pass is a functional transform (`vjp`/`grad`/`value_and_grad`); Tensors carry no `.backward()`/`.grad`/`requires_grad`/`zero_grad()` — PyTorch's four stateful verbs are all absent, because the objects they manage (a global graph, accumulated gradients) do not exist under the value-centric representation.
-- **API-2**: operators are all module functions (`ops.*`), no method chaining; Tensor keeps only infix dunders, metadata properties, and DSL exits (`item/tolist/numpy`).
-- **D1**: `random.*` produces constant leaves valued at call time, sampling per call, no JAX-style explicit keys — the `random` secession below preserves this decision.
-- **API-4**: the backend binds directly to MLX, operators defined statically (`add = lift(mx.add)`, one per line) — the vocabulary is the contract; see the next section.
-- **API-5**: public construction goes through the lowercase factory `tensor()`, fixing its product as a leaf; the `Tensor` class serves only as a type for annotation and discrimination; `Op` is not exported — the only path to edge creation is `lift`.
-:::
-
-## [门面的组织轴]{.lang-zh-i}[The Organizing Axis of the Facade]{.lang-en-i} {#sec-facade}
-
-::: {.lang-zh}
-`ops` 命名空间里住着算子词条、源词条、派生糖（`relu`）——机制上算子经 `lift` 提升、源由 Tensor 构造，但用户不需要在写每个词时想"它在图里什么角色"。词汇表的组织轴是**书写体验**：`ops.foo(args)` 一个语法形态。机制分类藏在实现层（算子经 `lift`，源由 Tensor 构造），用户层只认词汇。
-
-门面 `__all__` 同理按**概念清单**分组，而非符号平铺：
-:::
-
-::: {.lang-en}
-The `ops` namespace houses operator entries, source entries, and derived sugar (`relu`) — mechanically, operators are lifted via `lift` and sources constructed from Tensor, but the user need not think "what role does it play in the graph" when writing each word. The vocabulary's organizing axis is the **writing experience**: one syntactic form, `ops.foo(args)`. The mechanical taxonomy hides in the implementation layer (operators through `lift`, sources through Tensor construction); at the user layer there are only words.
-
-The facade's `__all__` likewise groups by **conceptual inventory**, not by a flat list of symbols:
-:::
-
-::: {.lang-zh}
+x = Tensor([2., 3.])
+_, g = vjp(ops.square, x, Tensor([0.5, 0.5]))
+assert g.tolist() == [2., 3.]
+assert grad(lambda t: ops.mean(t * t))(x).tolist() == g.tolist()
 ```
-对象层:  tensor, ops, random        — 模型作者每天书写 (tensor 为小写工厂; Tensor 仅作类型)
-变换层:  grad, value_and_grad, vjp  — 求导入口
-边界层:  eval, no_grad, detach      — 进出 DSL 的门
-元层:    lift, lift_multi         — 扩展作者(算子词汇不完备时的出口)
+
+::: {.lang-zh}
+两个结果相同，因为求两个数的平均值时，每个数分到的余切都是 $1/2$。换成 `Tensor([1., 0.])`，就只看第一个输出，结果是 `[4., 0.]`。
+:::
+
+::: {.lang-en}
+Each argument of a two-element mean receives a cotangent of $1/2$. Changing the seed to `Tensor([1., 0.])` selects just the first output and gives `[4., 0.]`.
+:::
+
+## [参数树和求导目标]{.lang-zh-i}[Parameter trees and targets]{.lang-en-i} {#sec-decisions}
+
+```{.python .book-example}
+from tinyautograd import Tensor, value_and_grad
+
+def score(p, x, *, bias):
+    return p["w"] * x + bias
+
+p = {"w": Tensor(3.), "spare": Tensor(8.)}
+run = value_and_grad(score, argnums=0, argnames="bias")
+y, (dp, db) = run(p, Tensor(2.), bias=Tensor(1.))
+assert (y.item(), dp["w"].item(), dp["spare"], db.item()) == (7., 2., None, 1.)
 ```
-:::
-
-::: {.lang-en}
-```
-object layer:   tensor, ops, random        — written daily by model authors (tensor is the lowercase factory; Tensor is the type only)
-transform layer: grad, value_and_grad, vjp — entrances to differentiation
-boundary layer: eval, no_grad, detach      — gates in and out of the DSL
-meta layer:     lift, lift_multi           — extension authors (the exit when the vocabulary is incomplete)
-```
-:::
 
 ::: {.lang-zh}
-一个真实案例：`random` 曾在 `ops` 之下（`ops.random.normal`），后来拆出独立模块。理由不是洁癖——`random` 是词汇表里**唯一带隐式状态的词**（每次调用重采样、不可重放），当框架将来需要可重放变换（compile/vmap）时，只有它被迫显式化随机状态（JAX 的 `key` 贯穿签名是同一压力的成熟形态）。拆分把未来的变更隔离在一个模块里。
+`argnums` 选位置参数，`argnames` 从调用时传入的关键字参数中取值。上例先返回参数树，再返回偏置梯度。若只要偏置，写 `argnums=(), argnames="bias"`。只指定一个目标时，外面不再套一层元组。不要省略要选中的关键字，即使函数给它设置了默认值。
+
+`spare` 从未参与计算，所以对应位置是 `None`。把 `score` 的末尾改成 `+ p["spare"] * 0.`，会得到值为零的张量。优化器若把两者视为同一回事，便分不清参数究竟有没有被用到。
 :::
 
 ::: {.lang-en}
-A real case: `random` once lived under `ops` (`ops.random.normal`) and was later split into its own module. The reason was not fastidiousness — `random` is the **only word in the vocabulary carrying implicit state** (resampling on every call, non-replayable); when the framework someday needs replayable transforms (compile/vmap), it alone is forced to make its randomness explicit (JAX's `key` threading through signatures is the mature form of the same pressure). The split quarantines future change inside one module.
+`argnums` selects positional arguments. `argnames` looks in the keywords supplied by the caller. Positional targets come first. To request only the bias, pass `argnums=(), argnames="bias"`. A single target is returned without an extra tuple. Supply every selected keyword explicitly, even if the function has a default.
+
+The unused `spare` maps to `None`. Adding `+ p["spare"] * 0.` gives a zero tensor instead. An optimizer may need to distinguish an unused parameter from one with a zero derivative.
 :::
 
-::: {.callout-tip title="[向外供给：`__array__` 协议]{.lang-zh-i}[Supplying Outward: the `__array__` Protocol]{.lang-en-i}"}
-::: {.lang-zh}
-NumPy 生态的 `__array__` 协议定义"谁可以把我当 ndarray 用"（向**外**供给）：`Tensor.numpy()` 是显式出口，若补上 `__array__`，则 `np.asarray(t)`、`matplotlib` 等整个生态即时获得接受 Tensor 的能力。配套纪律是 `__array_ufunc__ = None`——混算时拒绝被 NumPy 静默降级，让"图被砍断"显式报错。
-:::
-
-::: {.lang-en}
-NumPy's `__array__` protocol defines "who may treat me as an ndarray" (supplying **outward**): `Tensor.numpy()` is the explicit exit; add `__array__`, and the entire ecosystem — `np.asarray(t)`, `matplotlib`, and so on — instantly gains the ability to accept Tensors. The companion discipline is `__array_ufunc__ = None` — refuse to be silently downgraded by NumPy in mixed arithmetic, so that "the graph being severed" fails loudly.
-:::
-:::
-
-## [可见性]{.lang-zh-i}[Visibility]{.lang-en-i} {#sec-visibility}
+## [接口和实现的分工]{.lang-zh-i}[Where the work happens]{.lang-en-i} {#sec-facade}
 
 ::: {.lang-zh}
-算子词汇表静态定义于 `ops.py`：一行一个词条，每个名字真实存在于模块层。这带来三层可见性：IDE 补全与跳转定义直达声明处；类型检查器看得见每个算子的签名；`dir(ops)` 运行时内省完整。带元数据参数的算子（`sum`/`reshape`/`stack`/`split`）用闭包固定 `axis`/`shape` 后提升，配合图的边（`inputs` 当前真值）保证前向与反向都能完整重放——VJP 的正确性由这个不变量承担。
+| 源码 | 负责的工作 |
+|---|---|
+| [tensor.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py) | 构造张量、保存依赖、读取值 |
+| [ops.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) 与 `random.py` | 包装数组操作、构造叶子和抽样 |
+| [runtime.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py) | 前向重放、`detach` 和 `no_grad` |
+| [autograd.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py) | 选择目标、剪枝、回传 |
+| [pytree.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/pytree.py) | 提取张量，按模板填回结果 |
 
-词汇表即契约：模块源码本身就是唯一的 API 清单，不存在另一份需要同步的声明。
+绑定 MLX 的位置也值得看一眼。`ops.py` 直接引用 `mx.add` 等函数，`tensor.py` 则定义数组类型和 `mx_vjp` 等别名。换后端时，除了算子，还要处理数组构造、类型检查、求值和局部求导。只改导入语句无法保证这些行为一致。
+
+`vjp` 和 `value_and_grad` 都调用 `_backward`。前者把顶层列表或元组当作多个实参。要传入单个列表参数 `xs`，写 `(xs,)`。输入是一棵字典时，`vjp` 会先把它包在单元素元组里，返回梯度时只有原输入是裸 `Tensor` 才会拆掉这一层。
 :::
 
 ::: {.lang-en}
-The operator vocabulary is statically defined in `ops.py`: one entry per line, every name really existing at module level. This yields three layers of visibility: IDE completion and go-to-definition land on the declaration; the type checker sees every operator's signature; `dir(ops)` introspects completely at runtime. Operators with metadata parameters (`sum`/`reshape`/`stack`/`split`) are lifted after closures fix `axis`/`shape`, which together with the graph's edges (the current values of `inputs`) guarantees full replayability of both forward and backward — the correctness of the VJP rests on this invariant.
+| Source | Responsibility |
+|---|---|
+| [tensor.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/tensor.py) | Construction, dependencies and value reads |
+| [ops.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) and `random.py` | Array wrappers, leaves and random draws |
+| [runtime.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py) | Forward replay, `detach` and `no_grad` |
+| [autograd.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py) | Target selection, pruning and propagation |
+| [pytree.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/pytree.py) | Extracting tensors and rebuilding results |
 
-The vocabulary is the contract: the module's source is itself the only API inventory; there is no second declaration to keep in sync.
+Backend bindings span two files. `ops.py` references functions such as `mx.add` directly, while `tensor.py` defines the array type and aliases such as `mx_vjp`. A backend change must cover construction, type checks, evaluation and local derivatives as well as arithmetic.
+
+Both `vjp` and `value_and_grad` call `_backward`. The former treats a top-level tuple or list as positional arguments. Pass `(xs,)` for a single list argument. A dictionary input gets wrapped in a one-element tuple. Only a bare `Tensor` input triggers unwrapping of the returned gradients.
 :::
 
-::: {.callout-important title="[本章要点]{.lang-zh-i}[Key Points]{.lang-en-i}"}
+## [调用前容易漏掉的条件]{.lang-zh-i}[Conditions to check before calling]{.lang-en-i} {#sec-visibility}
+
 ::: {.lang-zh}
-API 面由两类不可推断意图的集合决定：**语义必须显式书写**（detach：导数定义的一部分，一切框架必有）与**扩展入口**（lift：词汇无法预置完备时的唯一补词通道）。其余名字的去留随表示法的选择而变化——第 5 章先回答"图如何变成计算"（惰性求值），第 6 章再把 `no_grad` 放进三家框架的坐标系——同一个意图如何"有时是 API、有时是默认行为、有时根本不存在"。
+- `Tensor(3.)` 可以直接构造叶子。`tensor(t)` 遇到已有张量会原样返回，不能用它切断依赖。
+- `item()` 读单个数，`tolist()` 读嵌套数据。当前没有 `Tensor.numpy()` 或 `Tensor.backward()`。
+- `vjp` 直接取种子的 `_array`。如果种子来自尚未求值的表达式，先执行 `eval(seed)`。输出和种子的张量个数会被检查，但键名、嵌套方式和形状没有逐项核对。
+- 输出里两次返回同一个对象，如 `return t, t`，当前按对象标识初始化的字典会覆盖第一份种子。数学上应当相加。可以先在调用端合并权重，再对单个输出求导。
+
+**试算。** 沿用上面的 `score`，把目标换成 `argnums=(1, 0)`。第一个结果是输入梯度 3，第二个才是参数字典。
 :::
 
 ::: {.lang-en}
-The API surface is decided by the union of two kinds of non-inferable intents: **semantics that must be written explicitly** (detach: part of the derivative's definition, present in every framework) and **the extension entrance** (lift: the only channel for supplying words when the vocabulary cannot be complete in advance). The staying or going of all other names varies with the choice of representation — Chapter 5 first answers "how the graph becomes computation" (lazy evaluation), then Chapter 6 places `no_grad` in the coordinate system of three frameworks — how the same intent is "sometimes an API, sometimes a default behavior, sometimes simply absent".
-:::
-:::
+- `Tensor(3.)` constructs a leaf. Calling `tensor(t)` on an existing tensor preserves identity and history.
+- Use `item()` for a scalar and `tolist()` for nested data. The class has no `numpy()` or `backward()` method.
+- `vjp` reads the seed's `_array` directly. Call `eval(seed)` first for a pending expression. The implementation checks leaf counts without a full comparison of keys, structure or shapes.
+- Returning the same object twice, as in `return t, t`, overwrites the first seed in the identity-keyed dictionary. The mathematical result requires their sum. Combine the weights and differentiate a single output instead.
 
-::: {.callout-caution title="[练习]{.lang-zh-i}[Exercises]{.lang-en-i}"}
-::: {.lang-zh}
-1. 把 `value_and_grad` 的 `argnums` 参数去掉，用户如何等价表达"对第 2 个参数求导"？（提示：`lambda x, w: loss(w, x)` 或 pytree 打包）比较两种设计的门面成本。
-2. `ops.relu` 是 `maximum(t, 0.0)` 的派生糖。若用户需要 `gelu`，应该：加词条？用 `lift` 现场造？还是 `compose` 组合？给出三种做法各自的适用边界。
-3. 设计题：给 `Tensor` 加 `__array__` 与 `__array_ufunc__ = None`，写测试断言：(a) `np.asarray(t)` 返回 ndarray；(b) `np.sin(t)` 抛 TypeError；(c) `np.sin(t.numpy())` 正常。讨论 (b) 的报错信息应该如何引导用户。
-:::
-
-::: {.lang-en}
-1. Remove the `argnums` parameter of `value_and_grad`; how does the user equivalently express "differentiate with respect to the second argument"? (Hint: `lambda x, w: loss(w, x)`, or pytree packing.) Compare the facade cost of the two designs.
-2. `ops.relu` is derived sugar over `maximum(t, 0.0)`. If the user needs `gelu`, should they: add an entry? build it ad hoc with `lift`? or compose with `compose`? Give the applicable boundary of each of the three.
-3. Design exercise: add `__array__` and `__array_ufunc__ = None` to `Tensor`, and write test assertions: (a) `np.asarray(t)` returns an ndarray; (b) `np.sin(t)` raises TypeError; (c) `np.sin(t.numpy())` works. Discuss how the error message in (b) should guide the user.
-:::
+**Check.** Change the selection in `score` to `argnums=(1, 0)`. The first gradient is 3 for the input and the second is the parameter dictionary.
 :::

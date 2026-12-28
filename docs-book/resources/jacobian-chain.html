@@ -57,19 +57,19 @@ window.addEventListener('load', function () {
              { stroke: strong ? color : 'rgba(58,74,168,.5)', width: 1.2, fill: strong ? color : 'none', rough: false });
   }
 
-  /* ---- 上排: J_1·J_2·J_3·J_4 逐项连乘, 物化大矩阵, 答案只是一列 ---- */
+  /* ---- 上排: J_4·J_3·J_2·J_1，沿输入方向累积部分积 ---- */
   const xs = [72, 164, 256, 348], w0 = 34, hs = [40, 64, 64, 44], Y1 = 76;
   hs.forEach((h, i) => {
     mat(xs[i], Y1 - h / 2, w0, h, 'rgba(58,74,168,.7)');
-    tex(xs[i] + w0 / 2, Y1 + h / 2 + 18, `J_{${i + 1}}`, { fs: 14 });
+    tex(xs[i] + w0 / 2, Y1 + h / 2 + 18, `J_{${4 - i}}`, { fs: 14 });
     if (i < 3) tex(xs[i] + w0 + 26, Y1, '\\cdot', { color: P.dim, fs: 16 });
   });
   s.path('M452 26 L556 26 L556 128 L452 128 Z', { stroke: 'rgba(191,135,0,.5)', width: 1.4, fill: 'rgba(191,135,0,.06)' });
-  tex(504, 66, 'd_i \\times d_j', { color: '#bf8700', fs: 13 });
+  tex(504, 66, 'd_i \\times n', { color: '#bf8700', fs: 13 });
   s.path('M556 77 L 584 77', { stroke: 'rgba(191,135,0,.6)', width: 1.4, arrow: true });
   colvec(594, Y1 - 16, '#bf8700', true);
   tex(600, Y1 + 34, '\\nabla_x L', { color: '#bf8700', fs: 14, weight: 600 });
-  tex(322, 152, 'O\\bigl(\\textstyle\\sum_i d_i\\, d_{i+1}\\, d_{i+2}\\bigr)', { color: '#bf8700', fs: 13.5 });
+  tex(322, 152, 'O\\bigl(\\textstyle n\\sum_{i=2}^4 d_{i-1}d_i\\bigr)', { color: '#bf8700', fs: 13.5 });
 
   /* ---- 下排: 反向流水线 x̄ᵢ → [Jᵢᵀ] → x̄ᵢ₋₁, 每个向量只画一次 ---- */
   const Y2 = 252;
@@ -92,7 +92,7 @@ window.addEventListener('load', function () {
     s.path(`M${mx + 38} ${Y2} L ${out - 5} ${Y2}`, { stroke: P.green, width: 1.5, arrow: true, rough: false });
   });
   s.pulse('M70 ' + Y2 + ' L 568 ' + Y2, { t0: 0.5, travel: 4.2, period: 9, color: P.green, size: 4 });
-  tex(320, 322, 'O\\bigl(\\textstyle\\sum_i d_i\\, d_{i+1}\\bigr)', { color: P.green, fs: 14 });
+  tex(320, 322, 'O\\bigl(\\textstyle\\sum_{i=1}^4 d_{i-1}d_i\\bigr)', { color: P.green, fs: 14 });
 });
 </script>
 </body>

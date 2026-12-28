@@ -1,159 +1,109 @@
-# [图的寿命]{.lang-zh-i}[Graph Lifetime]{.lang-en-i} {#sec-graph-lifetime}
+# [图的寿命]{.lang-zh-i}[Graph lifetime]{.lang-en-i} {#sec-graph-lifetime}
 
 ::: {.lang-zh}
-第 5 章的结尾停在"求值完成"：`eval` 一执行，计算落地。那么求值之后，**图本身何去何从**？同一个意图——"这段计算我不需要梯度"——在 PyTorch 里是用户必写的 `torch.no_grad()`，在 MLX 里根本不存在对应的 API，在 JAX 里这个问题本身不成立。本章解释这个分歧的根源：不在 API 设计的品味，而在**图的寿命由谁终结**。
+假设每轮训练都覆盖同一个变量 `w`。十轮之后，第一轮的权重还在内存里吗？这取决于新权重是怎样算出来的。先沿着一次减法看看。
 :::
 
 ::: {.lang-en}
-Chapter 5 ended at "evaluation complete": once `eval` runs, the computation lands. Then after evaluation — **where does the graph itself go**? The same intent — "I don't need gradients for this stretch of computation" — is, in PyTorch, a `torch.no_grad()` the user must write; in MLX, no such API exists at all; in JAX, the question itself never arises. This chapter explains the root of the divergence: not a matter of API-design taste, but of **who ends the graph's life**.
+Suppose each training step reassigns `w`. After ten steps, is the first weight still in memory? Follow the references created by one subtraction.
 :::
 
-::: {.callout-important title="[本章问题]{.lang-zh-i}[The Question of This Chapter]{.lang-en-i}"}
-::: {.lang-zh}
-`no_grad` 是 autograd 框架的必需品吗？什么条件下它可以（应该）从公开 API 中消失？
-:::
+```{.python .book-example}
+from tinyautograd import Tensor, eval, grad, no_grad, detach
 
-::: {.lang-en}
-Is `no_grad` a necessary ingredient of an autograd framework? Under what conditions can (and should) it vanish from the public API?
-:::
-:::
-
-## [三家坐标系]{.lang-zh-i}[A Coordinate System of Three Frameworks]{.lang-en-i} {#sec-three-frameworks}
-
-::: {.lang-zh}
-| | 图何时建 | 图何时死 | 推理时防图堆积靠 |
-|---|---|---|---|
-| PyTorch | 算子即建（eager） | `backward()` 后释放 | 用户声明 `no_grad` |
-| JAX | 仅 `grad` 追踪期间 | tracer 作用域结束 | 平时根本没有图 |
-| MLX | 算子即建（惰性） | **求值即断链** | 框架默认策略 |
-| tinyautograd | 算子即建（默认建边） | Python 引用回收 | 用户声明 `no_grad` |
-
-PyTorch eager 求值，没有"求值完成"的时刻可以挂钩，框架无法自动判断"这个 tensor 以后还要不要梯度"——意图无处自动对齐，只能让用户声明。JAX 把图的作用域缩到一次追踪，普通调用零图开销，"不要图"是缺省。MLX 最有意思：图是惰性建的，但**求值回调里框架主动断链**——MLX 源码（`mlx/transforms.cpp`，scheduler 求值完成处）：
-:::
-
-::: {.lang-en}
-| | When the graph is built | When it dies | Inference-time protection against pile-up |
-|---|---|---|---|
-| PyTorch | per operator call (eager) | released after `backward()` | the user declares `no_grad` |
-| JAX | only during `grad` tracing | when the tracer's scope ends | there is no graph to begin with |
-| MLX | per operator call (lazy) | **evaluation severs the chain** | the framework's default policy |
-| tinyautograd | per operator call (edges by default) | reclaimed by Python references | the user declares `no_grad` |
-
-PyTorch evaluates eagerly; there is no moment of "evaluation complete" to hook, and the framework cannot automatically judge "will this tensor still need gradients later" — the intent has nowhere to auto-align, so the user must declare it. JAX shrinks the graph's scope to a single trace; ordinary calls carry zero graph overhead, and "no graph" is the default. MLX is the most interesting: the graph is built lazily, but **in the evaluation callback the framework severs the chain on its own initiative** — from MLX's source (`mlx/transforms.cpp`, where the scheduler completes evaluation):
-:::
-
-::: {.lang-zh}
-```cpp
-arr.set_status(array::Status::evaluated);
-if (!arr.is_tracer()) {
-    arr.detach();   // 清空 primitive + inputs, 图节点当场断链
-}
+w = Tensor(3.)
+g = grad(lambda t: t * t)(w)
+updated = w - 0.1 * g
+eval(updated)
+assert updated.inputs[0] is w
+assert g.op is None and not g.inputs
 ```
+
+## [三种操作对依赖的影响]{.lang-zh-i}[Three operations and their effects on history]{.lang-en-i} {#sec-three-frameworks}
+
+::: {.lang-zh}
+| 操作 | 旧张量 | 新结果 |
+|---|---|---|
+| `eval(updated)` | 保留原有输入边 | 原地更新缓存，返回 `None` |
+| `detach(updated)` | 保留原有输入边，必要时求值 | 同一个数值的新叶子 |
+| 在 `no_grad()` 中计算 `w - 0.1 * g` | 旧输入仍可使用 | 减法结果没有父节点 |
+
+做个反例。假如 `eval` 直接删掉每个节点的 `inputs`，开头的断言就不成立了。更严重的是，`_backward` 在发现输出未计算时会先调用 `eval`，随后 `_topo_pruned` 就找不到输入了。想在求值后释放历史，反向所需的记录必须另有去处。
 :::
 
 ::: {.lang-en}
-```cpp
-arr.set_status(array::Status::evaluated);
-if (!arr.is_tracer()) {
-    arr.detach();   // clears primitive + inputs; the graph node is severed on the spot
-}
+| Operation | Existing tensor | Result |
+|---|---|---|
+| `eval(updated)` | Keeps input edges | Updates caches in place and returns `None` |
+| `detach(updated)` | Keeps input edges and evaluates if needed | A new leaf with the same value |
+| Computing `w - 0.1 * g` inside `no_grad()` | Existing inputs remain usable | The subtraction has no parents |
+
+Imagine clearing `inputs` in `eval`. The first assertion would fail. More importantly, `_backward` calls `eval` for pending outputs before `_topo_pruned` searches for inputs. Clearing the edges there would remove the path needed for differentiation. An implementation that releases history on evaluation needs another way to retain the backward information.
+:::
+
+## [训练循环里的旧权重]{.lang-zh-i}[Old weights in a training loop]{.lang-en-i} {#sec-graph-references}
+
+::: {.lang-zh}
+下面两次循环算出的权重相同。第一种每更新一次就多留下一条通向上一轮权重的路径。第二种只保留下一轮需要的值。
+:::
+
+::: {.lang-en}
+Both loops below produce the same weight. The first retains a path to the preceding weight at every update. The second carries just the value into the next iteration.
+:::
+
+```{.python .book-example}
+def train(record_updates):
+    w = Tensor(3.)
+    derivative = grad(lambda t: t * t)
+    for _ in range(10):
+        g = derivative(w)
+        if record_updates:
+            w = w - 0.1 * g
+        else:
+            with no_grad():
+                w = w - 0.1 * g
+    return w
+
+a, b = train(True), train(False)
+assert abs(a.item() - b.item()) < 1e-6
+assert a.inputs and not b.inputs
 ```
-:::
 
 ::: {.lang-zh}
-用户从不声明"我不要梯度"；框架按"求值过没有 + 是不是 tracer"自动分诊——推理时 `mx.eval(out)` 一执行，图就死了；训练时 `grad` 内部的数组标记为 tracer，豁免断链。**`no_grad` 的内存职能被求值即断链的默认策略替代了。**
+即使选择第二种，若每轮把损失张量追加到 `history`，每项仍会留住那轮损失的祖先。只想画曲线时，按记录频率保存 `loss.item()` 即可。读取数值可能等待计算结束，频繁记录会影响计时。
+
+另一个常见误会是把第一种写法用来算训练过程的高阶导数。框架把 `mx.vjp` 返回的数组包装成新的叶子，`g` 与 `w` 之间没有可供本框架再次遍历的边。对 $w'=w-0.1(2w)$，数学上的导数是 0.8。只沿更新式里还在的直接路径回传，会得到 1。
 :::
 
 ::: {.lang-en}
-The user never declares "I don't want gradients"; the framework auto-triages by "has it been evaluated + is it a tracer" — at inference, the moment `mx.eval(out)` runs, the graph is dead; at training, the arrays inside `grad` are marked as tracers and exempted from severing. **The memory function of `no_grad` is replaced by the default policy of evaluation-severs-the-chain.**
+Even in the second loop, appending a loss tensor to `history` keeps its ancestors alive. Store `loss.item()` at the logging interval if only the curve matters. Reading a number can synchronize execution and affect timings.
+
+The first loop also illustrates a higher-order limitation. Arrays returned by `mx.vjp` become new tensor leaves. No edge from `g` to `w` remains in this framework. The derivative of $w'=w-0.1(2w)$ is 0.8. Differentiating only the surviving direct path gives 1.
 :::
 
-## [图随引用存活]{.lang-zh-i}[The Graph Lives and Dies with References]{.lang-en-i} {#sec-graph-references}
+## [同一个输入，两条不同的路径]{.lang-zh-i}[One input, two paths]{.lang-en-i} {#sec-detach}
 
-::: {.lang-zh}
-tinyautograd 的 `eval()` 只替换 `_array`（占位换真值），`t.op`/`t.inputs` 原样保留——实验验证：
-:::
+```{.python .book-example}
+def f(t):
+    return t * detach(t)
 
-::: {.lang-en}
-tinyautograd's `eval()` only replaces `_array` (placeholder for true value); `t.op`/`t.inputs` are kept as is — verified experimentally:
-:::
-
-::: {.lang-zh}
-```python
-t = Tensor([1.0]) + Tensor([2.0])
-eval(t)
-assert t.op is not None and t.inputs   # 图原封不动
+x = Tensor(3.)
+assert f(x).item() == 9.
+assert grad(f)(x).item() == 3.
 ```
-:::
-
-::: {.lang-en}
-```python
-t = Tensor([1.0]) + Tensor([2.0])
-eval(t)
-assert t.op is not None and t.inputs   # the graph is untouched
-```
-:::
 
 ::: {.lang-zh}
-图的死期 = 最后一个 Python 引用消失。推理场景下用户持有输出 Tensor，就捏着整条链：每个中间值、每个 `Op` 都活着。**这是"图跨语句存活"表示法的固有代价**——与 PyTorch 同阵营，所以 `no_grad` 必须公开：它是把"我不需要图"这个无处自动对齐的意图显式化的唯一通道。
+右边的因子仍等于 3，但回传到它的贡献停在新叶子上。只剩左边一条路径，所以导数是 3。若把整次乘法放进 `no_grad`，两个输入位置都不再连到 `x`，向它请求梯度会得到 `None`。
 
-理论上存在对齐 MLX 的路线：在 `eval()` 里加断链（`t.op, t.inputs = None, ()`），`no_grad` 随之退休。但这会继承 MLX 的 sharp edge——**用户在目标函数内部手动 `eval` 中间值 = 图提前截断 = 梯度静默算错**。tinyautograd 选择了更钝但更教学友好的形态：图长寿（可随时内省、可对已有输出反传 `vjp`），代价由 `no_grad` 显式管理。错误的形态从"静默算错"（不可见）变成"占内存"（可见）——教学框架宁要可见的浪费。
+注意 `no_grad` 使用模块变量，进入时保存旧值，退出时通过 `finally` 恢复。单线程嵌套作用域能正确恢复。并发任务共享这个变量，不能假定各自的开关相互隔离。
+
+**试一试。** 把上例改成 `t * t + detach(t)`，在 3 处比较数值和梯度。前者是 12，后者是 6。
 :::
 
 ::: {.lang-en}
-The graph's death = the disappearance of the last Python reference. In inference scenarios the user holds the output Tensor, and thereby grips the whole chain: every intermediate value and every `Op` stays alive. **This is the inherent cost of a "graph survives across statements" representation** — the same camp as PyTorch, which is why `no_grad` must be public: it is the only channel that makes the intent "I don't need the graph" — which has nowhere to auto-align — explicit.
+The right factor still has value 3, but its contribution stops at a new leaf. Only the left path remains, giving a derivative of 3. Recording neither operand by computing the whole product inside `no_grad` leaves the input disconnected. Its requested gradient is `None`.
 
-A route to align with MLX exists in theory: add severing inside `eval()` (`t.op, t.inputs = None, ()`), and `no_grad` retires accordingly. But that would inherit MLX's sharp edge — **a user manually `eval`ing an intermediate inside the target function = the graph cut short = gradients silently wrong**. tinyautograd chose the blunter but more pedagogical form: a long-lived graph (introspectable at any time, `vjp`-able on existing outputs), with the cost managed explicitly through `no_grad`. The form of the error changes from "silently wrong" (invisible) to "holding memory" (visible) — a teaching framework prefers a visible waste.
-:::
+The context manager saves a module variable and restores it in `finally`. Nested scopes restore correctly within a single thread. Concurrent tasks share that variable and cannot assume independent recording modes.
 
-## [detach 的语义无法推断]{.lang-zh-i}[The Semantics of detach Cannot Be Inferred]{.lang-en-i} {#sec-detach}
-
-::: {.lang-zh}
-第 4 章已定位 `detach` 表达的是不可推断的语义意图，本章补足它与 `no_grad` 的正交性：
-
-- `no_grad` 作用于**之后**的算子调用（不建边）——**作用域**语义，影响图的构成。
-- `detach(t)` 作用于**这个**值（同值无父的新 Tensor）——**子表达式**语义，改写导数定义。
-
-$$
-\frac{\partial}{\partial x}\Big[\operatorname{sum}\big(\operatorname{exp}(\operatorname{detach}(x)) \cdot x\big)\Big] = \operatorname{exp}(\operatorname{detach}(x)) \quad (\ne 2\,\operatorname{exp}(x)\,x)
-$$
-
-测试 `test_autograd.py::test_no_grad_and_detach` 用这个例子同时验证两者：`no_grad` 块内的值是纯前向的（进不了反向引擎的 `reach`），`detach` 的值在图里但传导终止于它。任何表示法（PyTorch/JAX/MLX）都保留 stop-gradient 的等价物——因为它是**数学**，不是图管理。
-:::
-
-::: {.lang-en}
-Chapter 4 located `detach` as expressing a non-inferable semantic intent; this chapter completes its orthogonality to `no_grad`:
-
-- `no_grad` acts on operator calls **after it** (no edges built) — **scope** semantics, shaping the graph's composition.
-- `detach(t)` acts on **this** value (a new Tensor with the same value and no parents) — **subexpression** semantics, rewriting the derivative's definition.
-
-$$
-\frac{\partial}{\partial x}\Big[\operatorname{sum}\big(\operatorname{exp}(\operatorname{detach}(x)) \cdot x\big)\Big] = \operatorname{exp}(\operatorname{detach}(x)) \quad (\ne 2\,\operatorname{exp}(x)\,x)
-$$
-
-The test `test_autograd.py::test_no_grad_and_detach` uses this very example to verify both: values inside a `no_grad` block are pure forward (they never enter the backward engine's `reach`), while a `detach`ed value is in the graph but conduction terminates at it. Every representation (PyTorch/JAX/MLX) keeps a stop-gradient equivalent — because it is **mathematics**, not graph management.
-:::
-
-::: {.callout-important title="[本章要点]{.lang-zh-i}[Key Points]{.lang-en-i}"}
-::: {.lang-zh}
-`no_grad` 不是 autograd 的固有成分，是"图跨语句存活 + 无自动断链时机"这种表示法的**衍生品**。判断它该不该存在于你的框架，只需问一个问题：推理产生的图，由谁负责弄死？框架负责（MLX 断链 / JAX 作用域）则 API 消失，用户负责（PyTorch / tinyautograd 引用持有）则 API 必须公开。API 面是表示法的投影。
-:::
-
-::: {.lang-en}
-`no_grad` is not an intrinsic ingredient of autograd; it is a **derivative** of the representation "the graph survives across statements + no automatic severing moment". To judge whether it should exist in your framework, ask one question only: who is responsible for killing the graphs produced at inference? If the framework (MLX's severing / JAX's scoping), the API disappears; if the user (PyTorch / tinyautograd's reference holding), the API must be public. The API surface is a projection of the representation.
-:::
-:::
-
-::: {.callout-caution title="[练习]{.lang-zh-i}[Exercises]{.lang-en-i}"}
-::: {.lang-zh}
-1. 在 tinyautograd 里实现"求值即断链"版本 `eval2`（断链 + 保持 `vjp` 可用）。跑全部测试，指出哪些测试暴露了 sharp edge，为什么 MLX 源码需要 `is_tracer()` 豁免而你的 `eval2` 需要什么等价物？
-2. 说明：持有 loss 输出 Tensor 的训练循环（不 `del` 中间 loss）会导致第 $k$ 步时内存中有多少条历史链？`no_grad` 应该加在循环的什么位置才能止血？
-3. 讨论题：如果给 tinyautograd 加 `compile`（追踪 `f` 一次、重放多次），`random` 模块（每次调用重采样）会发生什么？给出三种处理方案及其语义后果。
-:::
-
-::: {.lang-en}
-1. Implement an "evaluation severs the chain" version `eval2` in tinyautograd (severing + keeping `vjp` usable). Run the full test suite; point out which tests expose the sharp edge, and why MLX's source needs the `is_tracer()` exemption while your `eval2` needs what equivalent?
-2. Explain: a training loop that holds the loss-output Tensor (without `del`ing intermediate losses) — how many historical chains are in memory by step $k$? Where in the loop should `no_grad` go to stop the bleeding?
-3. Discussion: if tinyautograd gained a `compile` (trace `f` once, replay many times), what would happen to the `random` module (resampling on every call)? Give three handling schemes and their semantic consequences.
-:::
+**Try it.** Evaluate `t * t + detach(t)` at 3. The value is 12 and the gradient is 6.
 :::

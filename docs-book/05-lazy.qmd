@@ -1,197 +1,84 @@
-# [惰性求值]{.lang-zh-i}[Lazy Evaluation]{.lang-en-i} {#sec-lazy}
+# [惰性求值]{.lang-zh-i}[Lazy evaluation]{.lang-en-i} {#sec-lazy}
 
 ::: {.lang-zh}
-前三章建立了图与它的书写语言，第 4 章固定了用户面。现在问表示层的最后一个执行问题：**图如何变成计算**？tinyautograd 的回答分两层：**值什么时候成形**（占位数组与 `_computed` 标记），以及**前向由谁执行**（本图调度、单步外包）。本章把这两个答案固定下来——它们合起来就是框架的求值语义。
+对同一个张量，打印形状、打印对象、打印内容，分别会执行几次乘法？先沿着 `_computed` 看看第一次变化发生在什么地方。这里临时读私有字段，便于观察运行时。
 :::
 
 ::: {.lang-en}
-The previous three chapters built the graph and the language that writes it; Chapter 4 fixed the user-facing surface. Now the last execution question of the representation layer: **how does the graph become computation**? tinyautograd's answer has two layers: **when a value takes shape** (placeholder arrays and the `_computed` flag), and **who executes the forward pass** (this graph's own scheduling, single-step outsourcing). This chapter fixes both answers — together they are the framework's evaluation semantics.
+Print the shape of a tensor, its representation, and its contents. Which read triggers multiplication? Inspect the private flag `_computed` to see when the runtime changes state.
 :::
 
-::: {.callout-important title="[本章问题]{.lang-zh-i}[The Question of This Chapter]{.lang-en-i}"}
-::: {.lang-zh}
-如果计算是惰性的，"值"是什么时候成形的？谁有权触发计算？前向的执行引擎是谁的？——把这三个问题的答案固定下来，就得到了框架的求值语义。
-:::
+```{.python .book-example}
+from tinyautograd import Tensor, eval
 
-::: {.lang-en}
-If computation is lazy, when does a "value" take shape? Who has the authority to trigger computation? Whose is the forward execution engine? — Fix the answers to these three questions and you have the framework's evaluation semantics.
-:::
-:::
-
-## [一个门，一族出口]{.lang-zh-i}[One Gate, a Family of Exits]{.lang-en-i} {#sec-gate-exits}
-
-::: {.lang-zh}
-tinyautograd 的选择：**显式单门 + 隐式出口族**。
-
-显式门是 `eval(*args)`——用户说"现在算账"的唯一主动原语：
-:::
-
-::: {.lang-en}
-tinyautograd's choice: **one explicit gate + a family of implicit exits**.
-
-The explicit gate is `eval(*args)` — the user's only active primitive for saying "settle now":
-:::
-
-::: {.lang-zh}
-```python
-def eval(*args):
-    order = _topo_all(flatten(args))     # 前向拓扑序 (本图, 无剪枝)
-    replayed = {}                        # id(op) -> 重放结果 (多输出去重)
-    for t in order:
-        if t._computed: continue         # 幂等: 已求值跳过
-        if t.op is None:
-            mx_eval(t._array); t._computed = True        # 源: 物化
-            continue
-        outs = replayed.get(id(t.op))
-        if outs is None:
-            arrays = tuple(p._array for p in t.inputs)   # 父必已求值
-            ret = t.op.fn(*arrays)
-            outs = tuple(ret) if isinstance(ret, (list, tuple)) else (ret,)
-            mx_eval(*outs)               # 单步: mlx 图深度恒为 1
-            replayed[id(t.op)] = outs
-        t._array = outs[t.index]; t._computed = True
+x = Tensor([2., 3.])
+z = x * x
+print(z.shape, z._computed)    # (2,) False
+print(z)                      # Tensor(<lazy> shape=(2,) dtype=mlx.core.float32)
+print(z.tolist(), z._computed) # [4.0, 9.0] True
+eval(z)
 ```
-:::
 
-::: {.lang-en}
-```python
-def eval(*args):
-    order = _topo_all(flatten(args))     # forward topological order (this graph, no pruning)
-    replayed = {}                        # id(op) -> replay results (multi-output dedup)
-    for t in order:
-        if t._computed: continue         # idempotent: skip already-evaluated
-        if t.op is None:
-            mx_eval(t._array); t._computed = True        # source: materialize
-            continue
-        outs = replayed.get(id(t.op))
-        if outs is None:
-            arrays = tuple(p._array for p in t.inputs)   # parents must be evaluated
-            ret = t.op.fn(*arrays)
-            outs = tuple(ret) if isinstance(ret, (list, tuple)) else (ret,)
-            mx_eval(*outs)               # single step: mlx graph depth stays 1
-            replayed[id(t.op)] = outs
-        t._array = outs[t.index]; t._computed = True
-```
-:::
+## [读形状和读数值]{.lang-zh-i}[Metadata and values]{.lang-en-i} {#sec-gate-exits}
 
 ::: {.lang-zh}
-隐式出口是所有"**读取值**"的位置：`item()`、`tolist()`、`detach()`、`__repr__`——它们统一走 `Tensor._ensure()`：未求值则先对该子图前向，与显式 `eval` 共用同一个调度器。出口纪律是**所有离开 DSL 的通道都过门**。与此相对，**元数据的读取不是门**：`shape`/`dtype`/`ndim`/`len` 在构图期静态返回（下一节解释为什么），`reshape(t, -1)` 这类需要形状的构图操作不触发任何计算。
+| 操作 | 框架做了什么 |
+|---|---|
+| `shape`、`dtype`、`size`、`ndim` | 读取当前数组的元数据 |
+| `repr(z)` | 对未计算节点只显示形状与类型 |
+| `item()`、`tolist()`、`detach(z)` | 调用 `_ensure()`，必要时求值 |
+| `eval(z)` | 收集祖先，依次处理尚未计算的节点，返回 `None` |
 
-`value_and_grad` 返回的 `(loss, grads)` 是全惰性的：训练循环里"一次 trace、一次批量求值"（对 loss 与全部参数一次 `eval`）开销最小，demo.py 的训练循环正是这个形态。
-
-惰性 + 图的另一个后果写在**源词汇**里：**"每次调用定值"依赖调用与求值的分离**。源词汇在调用时执行内部的构造函数（登记一个采样待办），真正物化在门后——随机源的"新值"语义因此精确可述。
+最后一行虽然不再重算乘法，仍会遍历这张图。再次调用 `z.tolist()` 时，`_ensure()` 看到标志已经为真，就不再发起这次遍历。两者的区别在长链上尤其明显。
 :::
 
 ::: {.lang-en}
-The implicit exits are all the places that "**read the value**": `item()`, `tolist()`, `detach()`, `__repr__` — they all go through `Tensor._ensure()`: if not yet evaluated, the subgraph is first run forward, sharing the same scheduler as the explicit `eval`. The exit discipline is: **every channel leaving the DSL passes the gate**. By contrast, **reading metadata is not a gate**: `shape`/`dtype`/`ndim`/`len` return statically during graph construction (why, in the next section); shape-needing construction operations such as `reshape(t, -1)` trigger no computation.
+| Operation | Framework action |
+|---|---|
+| `shape`, `dtype`, `size`, `ndim` | Read metadata from the current array |
+| `repr(z)` | Show only shape and dtype for pending nodes |
+| `item()`, `tolist()`, `detach(z)` | Call `_ensure()` and evaluate if necessary |
+| `eval(z)` | Collect ancestors, process pending nodes and return `None` |
 
-The `(loss, grads)` returned by `value_and_grad` is fully lazy: in the training loop, "one trace, one batched evaluation" (a single `eval` over the loss and all parameters) minimizes overhead — demo.py's training loop is exactly this shape.
-
-Another consequence of laziness + graph is written into the **source words**: **"valued at every call" depends on the separation of call and evaluation**. A source word executes its internal constructor at call time (registering a sampling todo); actual materialization happens behind the gate — hence the "fresh value" semantics of random sources can be stated precisely.
+The last line still traverses the graph, although it skips the multiplication. A second `z.tolist()` sees the flag in `_ensure()` and avoids that traversal. The difference becomes noticeable on long chains.
 :::
 
-## [占位数组：描述层的瞬时借用]{.lang-zh-i}[Placeholder Arrays: A Transient Borrowing in the Description Layer]{.lang-en-i} {#sec-placeholder}
+## [为什么能提前知道形状]{.lang-zh-i}[How the shape becomes available]{.lang-en-i} {#sec-placeholder}
 
 ::: {.lang-zh}
-先回答一个前提问题：**为什么建图时就得把每个 Tensor 的 shape/dtype/ndim 确定下来**？因为构图期的每一步都依赖这些元数据：`reshape(t, -1)` 要推导被省略的维、广播对齐要比较两个 shape、`stack` 要校验各输入同形、调试时随手 `print(t.shape)`，以及反向的余切构造（第 1 章：余切与原值同型，`shape` 让它的类型正确）。若元数据也要等求值才能知道，构图本身无法进行——惰性要求"**shape 已知、值未算**"同时成立。解法分两半。
+跟着 `z = (x * x) + 1` 走一遍。乘法先拿到 `x` 的数组，调用后端函数并读出结果规格。`lift` 把一个同形同类型的零数组放进中间张量。接下来的加法看到的可能就是这个零数组。只要输出形状和类型与元素数值无关，推断就成立。
 
-**第一半：shape 规则是纯 shape 函数。** MLX 每个算子在 C++ 层都实现了输出形状的推导规则——`add` 的广播、`matmul` 的收缩、`reshape` 的静态重排——这些规则只看输入的 shape，不看输入的值。喂它全零占位还是真值，推导出的输出 shape 完全一样。
-
-**第二半：借一次，抄下来，立刻放手。** `lift` 构造时做一次瞬时借用：
+反例是“只留下正数”。真实输入 `[4, 9]` 应留下两个数，占位输入 `[0, 0]` 一个也留不下。若后面再按长度 2 改形状，建图时就可能失败。带副作用的函数也有类似风险，建图会先调用它一次。
 :::
 
 ::: {.lang-en}
-First, a preliminary question: **why must every Tensor's shape/dtype/ndim be settled at graph-construction time**? Because every step of construction depends on this metadata: `reshape(t, -1)` must infer the omitted dimension, broadcast alignment must compare two shapes, `stack` must check its inputs' shapes agree, debugging casually `print(t.shape)`s, and the backward pass constructs cotangents (Chapter 1: cotangents share the shape of values; `shape` makes their types correct). If metadata also had to wait for evaluation, construction itself could not proceed — laziness demands "**shape known, value not computed**" hold simultaneously. The solution has two halves.
+Trace `z = (x * x) + 1`. Multiplication calls the backend and reads the output metadata. The intermediate tensor receives a zero array of the same shape and dtype. Addition may see those zeros during construction. This works when output metadata is independent of element values.
 
-**First half: shape rules are pure shape functions.** Every MLX operator implements its output-shape inference rule at the C++ layer — broadcasting for `add`, contraction for `matmul`, static reordering for `reshape` — and these rules look only at the inputs' shapes, never at their values. Feed them all-zero placeholders or true values: the inferred output shape is exactly the same.
-
-**Second half: borrow once, transcribe, let go immediately.** `lift` performs one transient borrowing at construction:
+Consider a hypothetical operator that keeps only positive entries. The real input `[4, 9]` yields two elements while `[0, 0]` yields none. A later reshape to length two could already fail at construction. Side effects also matter because construction invokes the function.
 :::
+
+## [两层求值状态]{.lang-zh-i}[Two levels of evaluation]{.lang-en-i} {#sec-mlx-boundary}
 
 ::: {.lang-zh}
-```python
-def lift(fn):
-    def wrapped(*args):
-        ts = tuple(wrap(a) for a in args)
-        node = fn(*(t._array for t in ts))        # 借 shape: 只走元数据半步, 不算数
-        ph = mx.zeros(node.shape, node.dtype)      # 抄录: 无依赖的孤立占位
-        return Tensor(ph, inputs=ts, op=Op(fn), computed=False)
-    return wrapped
-```
+`_computed=True` 只表示 tinyautograd 不再需要重放该节点。普通构造函数默认就设置这个值。若传入的是 MLX 的惰性数组，底层仍可能有待完成的工作。反传得到的数组也会被直接包装成这样的叶子。
+
+常规前向路径在每个待计算操作后调用 `mx.eval(*outs)`。`no_grad` 路径只确保输入可用，随后把 `fn(*arrays)` 的结果包装成叶子。不能从“没有记录父节点”推断设备计算已经结束。
 :::
 
 ::: {.lang-en}
-```python
-def lift(fn):
-    def wrapped(*args):
-        ts = tuple(wrap(a) for a in args)
-        node = fn(*(t._array for t in ts))        # borrow the shape: metadata half-step only, no arithmetic
-        ph = mx.zeros(node.shape, node.dtype)      # transcribe: an isolated, dependency-free placeholder
-        return Tensor(ph, inputs=ts, op=Op(fn), computed=False)
-    return wrapped
-```
+`_computed=True` means tinyautograd has no replay left for this node. The ordinary constructor sets it by default. A lazy MLX array can still have pending backend work. Gradient arrays are also wrapped as leaves this way.
+
+Regular forward replay calls `mx.eval(*outs)` after each pending operation. The `no_grad` path ensures its inputs and wraps the result of `fn(*arrays)` as a leaf. An empty parent list tells us nothing about device completion.
 :::
+
+## [两次遍历各自保留什么]{.lang-zh-i}[What each traversal retains]{.lang-en-i} {#sec-two-engines}
 
 ::: {.lang-zh}
-`fn(*占位)` 建出的临时 node 在语句结束后就没有任何引用，整条临时链随 GC 消失——MLX 图上不留痕。`_array` 换成 `mx.zeros(shape, dtype)` 占位：**shape 已知、值未算、无依赖边**。下游构图拿它当输入，shape 推导照常成立（占位的 shape 就是正确答案），递归自洽。
-
-这解释了上一节的分工：shape 借 MLX 的规则（构造瞬间），值的计算归属本图（求值时刻）。一次"惰性求值"被诚实地切成两半——**描述半步立刻做（借），数据半步推迟做（自己的调度）**。
+取 $L=f(x)+g(y)$，只求关于 $x$ 的梯度。计算损失时需要两项的值。回传时，加法对第一项的导数为 1，沿第二项继续回传不会抵达 $x$。观察图中两次遍历的差别。
 :::
 
 ::: {.lang-en}
-The temporary node built by `fn(*placeholders)` has no references once the statement ends; the whole temporary chain vanishes with the GC — no trace on the MLX graph. `_array` becomes an `mx.zeros(shape, dtype)` placeholder: **shape known, value not computed, no dependency edges**. Downstream construction takes it as input, and shape inference proceeds as usual (the placeholder's shape is the correct answer) — recursively self-consistent.
-
-This explains the division of labor in the previous section: shape borrows MLX's rules (at construction time); the computation of values belongs to this graph (at evaluation time). One act of "lazy evaluation" is honestly split in two — **the descriptive half-step done immediately (borrowed), the data half-step deferred (our own scheduling)**.
-:::
-
-## [与 MLX 的边界]{.lang-zh-i}[The Boundary with MLX]{.lang-en-i} {#sec-mlx-boundary}
-
-::: {.lang-zh}
-框架对 MLX 的依赖收敛为两个**无状态服务**：
-
-| 服务 | 何时调用 | 内容 |
-|---|---|---|
-| shape 预言 | 建图瞬间 | 各算子的输出形状规则 (纯 shape 函数) |
-| 单步计算 | 求值时刻 | 一个 `fn` + 一次物化 / 一次 `mx.vjp` |
-
-图的结构、拓扑调度、惰性语义全部归属本框架；MLX 图上从不超过一层深度。模块结构上：`runtime.py` 是**求值底座**——持有前向拓扑与调度，加上 `eval`/`no_grad`/`detach` 三个门；`autograd.py` 持有反向拓扑与调度（目标可达性剪枝、余切接力、`vjp`/`grad` 家族）。前向与反向在数学上是对偶的两个方向，工程上则是**单向依赖**——反向需要前向值（`vjp` 入口的隐式前向），表示层的值读门（`_ensure`）也依赖同一底座；`runtime` 因此只向下依赖 `tensor`（表示 + 数组机制桥 + 图构成开关）与 `pytree`（入口摊平），不与任何引擎相互引用。两台机器各自配一个单步原语：前向是"调一次 `fn` + 立即物化"，反向是"调一次 `mx_vjp`"。
-
-三个配套语义随之固定：
-
-- **`no_grad` 是 eager 的**：不建边就没有延迟的本钱（无图可依），块内算子构造即值——输入经 `_ensure()` 取真值后立即执行。这正是 PyTorch 的形态。
-- **反向需要前向值**：`vjp` 入口对未求值的输出先隐式前向——VJP 在前向点取值，本就是数学事实。
-- **重放输入永远取 `inputs` 的当前 `_array`**：Tensor 不可变（`_array` 只被求值替换为数值恒等的真值），图的边就是重放的完整记录。
-:::
-
-::: {.lang-en}
-The framework's dependence on MLX converges to two **stateless services**:
-
-| Service | Called when | Content |
-|---|---|---|
-| shape prophecy | at construction | each operator's output-shape rule (pure shape function) |
-| single-step compute | at evaluation | one `fn` + one materialization / one `mx.vjp` |
-
-The graph's structure, topological scheduling, and lazy semantics belong entirely to this framework; the MLX graph never exceeds one level of depth. As for module structure: `runtime.py` is the **evaluation base** — it holds the forward topology and scheduling, plus the three gates `eval`/`no_grad`/`detach`; `autograd.py` holds the backward topology and scheduling (target-reachability pruning, cotangent relay, the `vjp`/`grad` family). Forward and backward are dual directions in mathematics but a **one-way dependency** in engineering — the backward pass needs forward values (the implicit forward at the `vjp` entrance), and the representation layer's value-read gate (`_ensure`) also depends on the same base; `runtime` therefore depends only downward, on `tensor` (representation + the array-machinery bridge + the graph-construction switch) and `pytree` (entrance flattening), with no mutual references to either engine. Each machine is paired with a single-step primitive: the forward's is "call `fn` once + materialize immediately"; the backward's is "call `mx_vjp` once".
-
-Three accompanying semantics are fixed with it:
-
-- **`no_grad` is eager**: with no edge built there is no capital for delay (no graph to lean on); inside the block, construction is evaluation — inputs take true values through `_ensure()` and execute immediately. This is exactly PyTorch's form.
-- **The backward pass needs forward values**: at the `vjp` entrance, an unevaluated output is first run forward implicitly — the VJP is evaluated at the forward point; that is a mathematical fact.
-- **Replay inputs always take the current `_array` of `inputs`**: Tensors are immutable (`_array` is only ever replaced by a numerically identical true value), so the graph's edges are the complete record of replay.
-:::
-
-## [两台引擎的算法]{.lang-zh-i}[The Algorithms of the Two Engines]{.lang-en-i} {#sec-two-engines}
-
-::: {.lang-zh}
-前向与反向是同一件事的两个方向：**调用算子，图生长**。前向每调用一次算子，值图长出一层；反向的每一拍 VJP 也是一次算子调用，余切的每次累加 $\oplus$ 也是一个 `add`——梯度图与值图同构地生长，通过 VJP 咬合（VJP 以前向值为实参，梯度节点挂在值节点上）。`eval(loss, grads)` 之所以是一次调用能同时结算两张图，正因为它们从来不是两次计算。
-
-两台引擎的算法对偶地写在一起（@alg-forward 与 @alg-backward）。前向：后序 DFS 收集**全部祖先**（值依赖闭包——每个影响输出的值都要算），按拓扑序逐节点重放；反向：后序 DFS 收集**可达目标的子集**（梯度依赖——与目标无关的分支整棵剪掉），按逆序逐层回传。下图用 $\mathrm{out} = (x+1)\cdot 2x + g(y)$（对 $x$ 求导，$x$ 经 $x{+}1$ 与 $2x$ 两路汇聚，$g$ 支路无关）展示同一张图上的两种遍历：
-:::
-
-::: {.lang-en}
-Forward and backward are two directions of one thing: **call an operator, the graph grows**. Each forward operator call grows the value graph by one layer; each backward VJP beat is also an operator call, and each cotangent accumulation $\oplus$ is also an `add` — the gradient graph grows isomorphically with the value graph, meshing through the VJP (the VJP takes forward values as arguments; gradient nodes hang on value nodes). `eval(loss, grads)` settles both graphs in one call precisely because they were never two computations.
-
-The two engines' algorithms are written side by side as duals (@alg-forward and @alg-backward). Forward: a post-order DFS collects **all ancestors** (the value-dependency closure — every value influencing the output must be computed), replaying node by node in topological order; backward: a post-order DFS collects **the subset reachable from the targets** (the gradient dependency — branches irrelevant to the targets are pruned whole), propagating back layer by layer in reverse order. The figure below uses $\mathrm{out} = (x+1)\cdot 2x + g(y)$ (differentiating with respect to $x$; $x$ converges through the $x{+}1$ and $2x$ paths; the $g$ branch is irrelevant) to show the two traversals of the same graph:
+For $L=f(x)+g(y)$, request only the derivative with respect to $x$. Both terms contribute to the loss. Addition passes a factor of 1 to its first operand. Propagating further through its second operand cannot reach $x$. Compare the two traversals below.
 :::
 
 <iframe class="dfs-view" src="resources/dfs-view.html" title="前向与反向的 DFS 视图: 值依赖闭包 vs 目标可达剪枝 / DFS views: value-dependency closure vs. target-reachability pruning" loading="lazy" scrolling="no"></iframe>
@@ -199,186 +86,78 @@ The two engines' algorithms are written side by side as duals (@alg-forward and 
 .dfs-view { width: 100%; max-width: 680px; height: 420px; border: 0; display: block; margin: 1.2em auto; }
 </style>
 
+### [前向求值的顺序]{.lang-zh-i}[Forward order]{.lang-en-i} {#alg-forward}
+
 ::: {.lang-zh}
-上例中 $g(y)$ 分支：前向必须访问它（$\mathrm{out}$ 的值依赖 $g$ 的值），反向剪掉它（$\nabla_x$ 与 $g$ 无关）。前向的收集不密不剪——漏一个节点值就错；反向的剪枝是纯优化——多算的分支会被可达集拦住，进不了任何目标的余切。
+[runtime.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py) 的 `_topo_all` 对所有根做深度优先遍历，先登记访问，再递归处理父节点，最后把当前节点追加到列表。对无环图，列表里的父节点一定先于使用它的操作。以下是省去类型标注的调度过程。
 :::
 
 ::: {.lang-en}
-The $g(y)$ branch in the example: forward must visit it ($\mathrm{out}$'s value depends on $g$'s value); backward prunes it ($\nabla_x$ has nothing to do with $g$). The forward collection is exhaustive — miss one node and the value is wrong; the backward pruning is pure optimization — any extra computation is stopped by the reachable set and never enters any target's cotangent.
+In [runtime.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py), `_topo_all` marks a node visited, recursively visits its parents, then appends the node. On an acyclic graph every parent precedes its consumers. Here is the scheduling loop without type annotations.
 :::
 
-::: {#alg-forward}
-### [前向求值]{.lang-zh-i}[Forward Evaluation]{.lang-en-i}
+```python
+for t in _topo_all(flatten(args)):
+    if t._computed:
+        continue
+    if t.op is None:
+        mx_eval(t._array)
+    else:
+        ret = t.op.fn(*(p._array for p in t.inputs))
+        outs = ret if isinstance(ret, (tuple, list)) else (ret,)
+        mx_eval(*outs)
+        t._array = outs[t.index]
+    t._computed = True
+```
+
+### [从输出倒推到目标]{.lang-zh-i}[From outputs back to targets]{.lang-en-i} {#alg-backward}
 
 ::: {.lang-zh}
-输入　目标 Tensor 树 $A$。\
-副作用　占位数组被真值替换。
+[autograd.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py) 中的 `_backward` 可以分成四步。
+
+1. 展平输出并核对种子个数。只要有一个输出待计算，先求值。
+2. `_topo_pruned` 从输出访问祖先，递归返回时标记自身是目标或某个父节点已被标记的节点。剪枝减少后续 VJP，寻找路径时仍要访问无关分支。
+3. 按输出身份填入初始余切，倒序处理保留的节点。对每个有余切的非叶节点调用 `mx.vjp`，其他输出位置补零。
+4. 沿输入位置逐项累加，只写入可达集合中的父节点。返回目标中实际收到余切的项。
+
+把例子改成 $L=f(x)g(y)$。仍然可以跳过 $g$ 的反传，但乘法求 $f$ 的余切需要 $g(y)$ 的数值。剪掉一段导数计算，不代表能丢掉那段前向结果。
 :::
 
 ::: {.lang-en}
-**Input** the target Tensor tree $A$.\
-**Side effect** placeholder arrays are replaced by true values.
+In [autograd.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py), `_backward` has four steps.
+
+1. Flatten outputs and check the seed count. Evaluate if any output is pending.
+2. Visit ancestors from the outputs. On return, `_topo_pruned` marks a node if it is a target or has a marked parent. Finding those paths still visits irrelevant branches.
+3. Seed by output identity and process retained nodes in reverse order. For each non-leaf with an incoming cotangent, call `mx.vjp` with zeros in sibling slots.
+4. Accumulate by input position for parents in the reachable set. Return targets that received contributions.
+
+Change the example to $L=f(x)g(y)$. We can still skip the backward pass through $g$, but the product rule needs the value $g(y)$ to propagate to $f$. Pruning derivative work does not remove that value dependency.
 :::
 
+## [哪些计算可以跳过]{.lang-zh-i}[Work the runtime can skip]{.lang-en-i} {#sec-lazy-buys}
+
 ::: {.lang-zh}
-$$
-\begin{array}{rll}
-1 & T \leftarrow \text{前向拓扑序}(\text{全部祖先}(A)) & \textcolor{#8a8f98}{//\; \text{后序 DFS, 无剪枝}} \\
-2 & \mathbf{for}\; t \in T \;\mathbf{do} & \\
-3 & \quad \mathbf{if}\; t.\mathrm{computed} \;\mathbf{then\; continue} & \textcolor{#8a8f98}{//\; \text{幂等}} \\
-4 & \quad \mathbf{if}\; t_{\mathrm{op}} = \varnothing \;\mathbf{then\; \text{物化}(t.\mathrm{array});\; \mathbf{continue}} & \textcolor{#8a8f98}{//\; \text{源}} \\
-5 & \quad a \leftarrow (p.\mathrm{array})_{p \in t_{\mathrm{in}}} & \textcolor{#8a8f98}{//\; \text{父必已求值 (拓扑序保证)}} \\
-6 & \quad o \leftarrow t_{\mathrm{op}}.\mathrm{fn}(a);\; \text{物化}(o) & \textcolor{#8a8f98}{//\; \text{单步: 新节点只依赖已具体化的父}} \\
-7 & \quad t.\mathrm{array} \leftarrow o[t.\mathrm{index}];\; t.\mathrm{computed} \leftarrow \text{true} & \textcolor{#8a8f98}{//\; \text{多输出共享重放, 按 index 取}}
-\end{array}
-$$
+若 `a = x * x`，`b = a + 1`，`c = a - 1`，只读 `b` 时，`c` 不在它的祖先里，减法不用重放。再读 `c`，乘法已算过一次，直接复用。若同时请求两项，`eval(b, c)` 还可以省下一次对共同祖先的遍历。
 :::
 
 ::: {.lang-en}
-$$
-\begin{array}{rll}
-1 & T \leftarrow \text{forward topological order}(\text{all ancestors}(A)) & \textcolor{#8a8f98}{//\; \text{post-order DFS, no pruning}} \\
-2 & \mathbf{for}\; t \in T \;\mathbf{do} & \\
-3 & \quad \mathbf{if}\; t.\mathrm{computed} \;\mathbf{then\; continue} & \textcolor{#8a8f98}{//\; \text{idempotent}} \\
-4 & \quad \mathbf{if}\; t_{\mathrm{op}} = \varnothing \;\mathbf{then\; \text{materialize}(t.\mathrm{array});\; \mathbf{continue}} & \textcolor{#8a8f98}{//\; \text{source}} \\
-5 & \quad a \leftarrow (p.\mathrm{array})_{p \in t_{\mathrm{in}}} & \textcolor{#8a8f98}{//\; \text{parents already evaluated (topological order)}} \\
-6 & \quad o \leftarrow t_{\mathrm{op}}.\mathrm{fn}(a);\; \text{materialize}(o) & \textcolor{#8a8f98}{//\; \text{single step: the new node depends only on materialized parents}} \\
-7 & \quad t.\mathrm{array} \leftarrow o[t.\mathrm{index}];\; t.\mathrm{computed} \leftarrow \text{true} & \textcolor{#8a8f98}{//\; \text{multi-output shares one replay, selected by index}}
-\end{array}
-$$
-:::
+Let `a = x * x`, `b = a + 1` and `c = a - 1`. Reading only `b` skips replay of the subtraction because `c` is outside its ancestry. Reading `c` later reuses the cached product. Requesting `eval(b, c)` also saves a traversal of the shared ancestors.
 :::
 
-::: {#alg-backward}
-### [余切回传]{.lang-zh-i}[Cotangent Propagation]{.lang-en-i}
+## [哪些操作会重复执行]{.lang-zh-i}[Where work repeats]{.lang-en-i} {#sec-lazy-owes}
 
 ::: {.lang-zh}
-输入　输出节点 $\mathrm{out}$，初始余切 $v$，求导目标集 $L \subseteq V$。\
-前提　$\mathrm{out}$ 未求值则先执行前向算法。输出　各目标的余切。
+`split` 的两个输出共享操作，缓存标志却各自保存在张量上。第一次求值会算出所有分块，只把当前分块写回。若两个分块都在拓扑序里，另一个节点还会再执行一次拆分。要合并这两次调用，需要让同一次操作的所有输出共享一份求值状态。
+
+在有 $V$ 个节点、$E$ 个输入位置的图上，单次拓扑收集的时间为 $O(V+E)$，不含后端算子耗时。每加一层就显式调用一次 `eval`，长度为 $n$ 的链会累计访问约 $n(n+1)/2$ 个节点。递归深度还受 Python 调用栈限制。
+
+**试一试。** 用计数器包住一个纯算子，分别记录建图、首次读值、再次读值时进入函数的次数。这里测的是 Python 调用次数，不能当作设备上的内核次数。
 :::
 
 ::: {.lang-en}
-**Input** the output node $\mathrm{out}$, the seed cotangent $v$, and the target set $L \subseteq V$.\
-**Precondition** if $\mathrm{out}$ is unevaluated, run the forward algorithm first. **Output** the cotangents of the targets.
-:::
+The outputs of `split` share an operation but have independent cache flags. Evaluating one computes all chunks and writes back only the requested one. If both appear in the order, the other node can repeat the split. Coalescing these calls would require evaluation state shared by all outputs of a call.
 
-::: {.lang-zh}
-$$
-\begin{array}{rll}
-1 & (t_k, \ldots, t_1) \leftarrow \text{逆拓扑序}(G) & \textcolor{#8a8f98}{//\; t_k = \mathrm{out}} \\
-2 & R \leftarrow \{\, u \in V : u \text{ 沿 } E \text{ 反向可达 } L \,\} & \textcolor{#8a8f98}{//\; \text{剪掉无关分支}} \\
-3 & C \leftarrow \{\, \mathrm{out} \mapsto v \,\} & \textcolor{#8a8f98}{//\; C : V \rightharpoonup \text{余切}} \\
-4 & \mathbf{for}\; i = k \;\mathbf{downto}\; 1 \;\mathbf{do} & \\
-5 & \quad t \leftarrow t_i & \\
-6 & \quad \mathbf{if}\; t_{\mathrm{op}} = \varnothing \;\vee\; t \notin \operatorname{dom}(C) \;\mathbf{then\; continue} & \\
-7 & \quad c \leftarrow (0, \ldots, 0,\, C(t),\, 0, \ldots, 0) & \textcolor{#8a8f98}{//\; \text{兄弟输出补零}} \\
-8 & \quad (g_p)_{p \in t_{\mathrm{in}}} \leftarrow \mathrm{VJP}_{t_{\mathrm{op}}}(\mathrm{val}(t_{\mathrm{in}}),\, c) & \\
-9 & \quad \mathbf{for}\; p \in t_{\mathrm{in}} \;\mathbf{do} & \\
-10 & \quad\quad \mathbf{if}\; p \in R \;\mathbf{then}\; C(p) \leftarrow C(p) + g_p & \textcolor{#8a8f98}{//\; \text{全路径求和}} \\
-11 & \mathbf{return}\; \{\, t \mapsto C(t) : t \in L \,\}
-\end{array}
-$$
-:::
+Collecting a topological order takes $O(V+E)$ time for $V$ nodes and $E$ input positions, excluding backend work. Calling `eval` after every new layer of a chain visits roughly $n(n+1)/2$ nodes in total. Recursive depth is also limited by the Python stack.
 
-::: {.lang-en}
-$$
-\begin{array}{rll}
-1 & (t_k, \ldots, t_1) \leftarrow \text{reverse topological order}(G) & \textcolor{#8a8f98}{//\; t_k = \mathrm{out}} \\
-2 & R \leftarrow \{\, u \in V : u \text{ reaches } L \text{ backwards along } E \,\} & \textcolor{#8a8f98}{//\; \text{prune irrelevant branches}} \\
-3 & C \leftarrow \{\, \mathrm{out} \mapsto v \,\} & \textcolor{#8a8f98}{//\; C : V \rightharpoonup \text{cotangents}} \\
-4 & \mathbf{for}\; i = k \;\mathbf{downto}\; 1 \;\mathbf{do} & \\
-5 & \quad t \leftarrow t_i & \\
-6 & \quad \mathbf{if}\; t_{\mathrm{op}} = \varnothing \;\vee\; t \notin \operatorname{dom}(C) \;\mathbf{then\; continue} & \\
-7 & \quad c \leftarrow (0, \ldots, 0,\, C(t),\, 0, \ldots, 0) & \textcolor{#8a8f98}{//\; \text{zero-pad sibling outputs}} \\
-8 & \quad (g_p)_{p \in t_{\mathrm{in}}} \leftarrow \mathrm{VJP}_{t_{\mathrm{op}}}(\mathrm{val}(t_{\mathrm{in}}),\, c) & \\
-9 & \quad \mathbf{for}\; p \in t_{\mathrm{in}} \;\mathbf{do} & \\
-10 & \quad\quad \mathbf{if}\; p \in R \;\mathbf{then}\; C(p) \leftarrow C(p) + g_p & \textcolor{#8a8f98}{//\; \text{sum over all paths}} \\
-11 & \mathbf{return}\; \{\, t \mapsto C(t) : t \in L \,\}
-\end{array}
-$$
-:::
-:::
-
-::: {.lang-zh}
-三个反向规则（补零/求和/剪枝）的图结构根源在第 2 章（汇聚/无关分支/多输出）；两个算法的对应实现是 `runtime.eval` 与 `autograd._backward`，两段代码与两份伪代码逐行同构。
-:::
-
-::: {.lang-en}
-The graph-structural roots of the three backward rules (zero-padding / summation / pruning) are in Chapter 2 (confluence / irrelevant branches / multiple outputs); the corresponding implementations are `runtime.eval` and `autograd._backward`, and the two code passages are line-by-line isomorphic to the two pseudocodes.
-:::
-
-## [惰性买了什么]{.lang-zh-i}[What Laziness Buys]{.lang-en-i} {#sec-lazy-buys}
-
-::: {.lang-zh}
-1. **免于无效计算**：`no_grad` 块、`reach` 剪枝跳过的分支，其前向**从未被执行**——待办根本不存在于任何图上。惰性让"不建边"自然延伸为"不计算"。
-2. **图的完整窗口**：从建图到求值之间，图是完整的、可内省的（第 2 章）。`vjp(f, x, cotan)` 能对**尚未求值**的输出反传——隐式前向与反向一次完成。
-3. **调度权自持**：求值顺序由本图的拓扑遍历决定，不依赖后端的调度器——教学上，"拓扑序驱动求值"从黑盒变成可读的 15 行循环。
-:::
-
-::: {.lang-en}
-1. **Freedom from wasted computation**: branches skipped by `no_grad` blocks or `reach` pruning never have their forward pass **executed** — the todo simply does not exist on any graph. Laziness lets "no edge built" extend naturally into "no computation done".
-2. **A complete window on the graph**: between construction and evaluation, the graph is whole and introspectable (Chapter 2). `vjp(f, x, cotan)` can propagate backward from an output **not yet evaluated** — the implicit forward and the backward complete in one act.
-3. **Self-held scheduling**: the evaluation order is decided by this graph's topological traversal, not by the backend's scheduler — pedagogically, "topological order drives evaluation" turns from a black box into a readable 15-line loop.
-:::
-
-## [惰性欠了什么]{.lang-zh-i}[What Laziness Owes]{.lang-en-i} {#sec-lazy-owes}
-
-::: {.lang-zh}
-惰性不是免费的，代价写进设计文档比藏起来好：
-
-- **失去批量调度**：单步求值意味着每个算子一次 Python 往返，MLX 的整图批调度与核融合（`compile`）不再生效。小 kernel 密集图下 overhead 放大；教学定位可接受，生产定位需要重谈。
-- **调试栈**：错误（形状不匹配、越界）发生在重放时——但栈里是**本框架的 Python 循环**与用户算子，不再是后端调度器，可读性反而比外包时代好。
-- **shape 值无关约束**：占位借用要求算子的输出形状只依赖输入形状——`lift` 的函数若输出形状依赖数据值（如 `nonzero` 类），建图期推导的形状与重放期真值会分叉，这类算子进不了 `lift` 门。
-- **求值时机的责任**：用户忘记 `eval`，拿到的是含占位的 Tensor——`print` 会触发隐式出口（救一命），但性能上可能是逐元素同步的地狱。tinyautograd 的回答是把门做成显式 API（`eval` 在门面上）并用 demo 示范正确姿势。
-
-另一个代价来自"信任 mx.vjp"：`mx.vjp` 是 trace 式的——单算子局部反传会**重放该算子的前向**，加上本图的前向重放，同一个 matmul 约算两遍（约 $2\times$ 前向 FLOPs）。教学定位可接受；换手写 VJP 公式能省这一半，但那等于放弃"复用后端 AD"的核心约束——第 3 章的 `lift` 门将不复存在。
-:::
-
-::: {.lang-en}
-Laziness is not free; better to write the costs into the design document than to hide them:
-
-- **Losing batched scheduling**: single-step evaluation means one Python round-trip per operator; MLX's whole-graph batch scheduling and kernel fusion (`compile`) no longer take effect. Overhead is amplified on small-kernel dense graphs; acceptable for a teaching frame, to be renegotiated for production.
-- **Debug stacks**: errors (shape mismatch, out-of-bounds) happen at replay time — but the stack contains **this framework's Python loop** and the user's operators, no longer the backend scheduler; readability is actually better than in the outsourcing era.
-- **The value-agnostic shape constraint**: placeholder borrowing requires the operator's output shape to depend only on input shapes — if a `lift`ed function's output shape depends on data values (like `nonzero`), the shape inferred at construction forks from the true value at replay; such operators cannot enter the `lift` gate.
-- **Responsibility for timing**: a user who forgets `eval` holds a Tensor with placeholders inside — `print` triggers the implicit exit (saves the day), but performance may be an element-wise synchronous hell. tinyautograd's answer is to make the gate an explicit API (`eval` on the facade) and to demonstrate the right form in the demo.
-
-One more cost comes from "trusting mx.vjp": `mx.vjp` is trace-based — a single operator's local backward **replays that operator's forward**; together with this graph's forward replay, the same matmul is computed about twice (roughly $2\times$ forward FLOPs). Acceptable for the teaching mission; hand-written VJP formulas would save that half, but that would mean abandoning the core constraint of "reusing the backend AD" — Chapter 3's `lift` gate would cease to exist.
-:::
-
-::: {.callout-note title="[与前向激活的呼应]{.lang-zh-i}[Echoing Forward Activations]{.lang-en-i}"}
-::: {.lang-zh}
-第 1 章的表格已经给出"哪些前向值必须活到反向"（非线性算子的输入/输出）。在 tinyautograd 里这个问题的答案更宽：`Tensor.inputs` 强引用全部父节点，反向引擎消费它们当前的真值——值中心表示用"全部保留"换来了"随时可内省"。工程框架会按需释放（检查点式重算），教学框架选择不优化这个。
-:::
-
-::: {.lang-en}
-Chapter 1's table already answered "which forward values must live until the backward pass" (the inputs/outputs of nonlinear operators). In tinyautograd the answer is broader: `Tensor.inputs` strongly references all parents, and the backward engine consumes their current values — the value-centric representation trades "keep everything" for "introspectable at any time". Engineering frameworks release on demand (checkpoint-style recomputation); the teaching framework chooses not to optimize this.
-:::
-:::
-
-::: {.callout-important title="[本章要点]{.lang-zh-i}[Key Points]{.lang-en-i}"}
-::: {.lang-zh}
-惰性把框架切成两个世界：**DSL 内**（图/程序的世界，一切便宜、可组合、可内省）与 **DSL 外**（数据的世界，计算已成、梯度已断）。门是两个世界的关卡，出口族是墙上凿好的洞——一个显式门、四个值读出口，元数据读取不过门。而"在 MLX 之上"的准确含义是：**描述层借它的规则（瞬时），计算层借它的单步（fn 与 vjp）——图、调度、惰性语义全部归属本框架**。
-:::
-
-::: {.lang-en}
-Laziness splits the framework into two worlds: **inside the DSL** (the world of graphs/programs — everything cheap, composable, introspectable) and **outside the DSL** (the world of data — computation done, gradients severed). The gate is the checkpoint between the worlds; the exit family is the holes chiseled in the wall — one explicit gate, four value-read exits, metadata passing no gate. And the precise meaning of "on top of MLX" is: **the description layer borrows its rules (transiently), the computation layer borrows its single steps (fn and vjp) — the graph, the scheduling, and the lazy semantics all belong to this framework**.
-:::
-:::
-
-::: {.callout-caution title="[练习]{.lang-zh-i}[Exercises]{.lang-en-i}"}
-::: {.lang-zh}
-1. 占位数组的正确性依赖"shape 规则值无关"。找一个反例算子（输出形状依赖数据值，如 `nonzero` 类），解释为什么它不能被 `lift`——构造期与重放期的 shape 会怎样分叉。
-2. `item()` 是隐式出口。若把它改成惰性（返回一个特殊 Tensor），`if loss.item() < eps: break` 这类训练循环代码会发生什么？讨论出口为什么必须是**同步边界**。
-3. 构造一个 100 层的深链，对比三种方式的耗时：(a) 每层 `eval`；(b) 末端一次 `eval`；(c) `no_grad` + 末端 `eval`。解释 (a) 与 (b) 差异的来源——两者都不经过后端批调度，差异来自哪里？
-4. `_computed` 标记与 `mx.eval` 原生的幂等机制相比，多提供了什么能力？（提示：第二次 `eval` 同一棵子图，两种机制各发生什么？）
-5. 两个引擎的 DFS 都是后序收集。说明：对无环图，收集结果是拓扑序；若图有环（`Tensor` 构造时手工注入环），两段代码各会怎样？
-:::
-
-::: {.lang-en}
-1. The correctness of placeholder arrays rests on "shape rules are value-agnostic". Find a counterexample operator (output shape depending on data values, like `nonzero`) and explain why it cannot be `lift`ed — how do the construction-time and replay-time shapes fork?
-2. `item()` is an implicit exit. If it were made lazy (returning a special Tensor), what would happen to training-loop code like `if loss.item() < eps: break`? Discuss why exits must be **synchronous boundaries**.
-3. Build a 100-layer deep chain and compare three timings: (a) `eval` per layer; (b) one `eval` at the end; (c) `no_grad` + one `eval` at the end. Explain where the (a)-vs-(b) difference comes from — neither goes through the backend's batch scheduling, so where does it come from?
-4. Compared with `mx.eval`'s native idempotency, what extra capability does the `_computed` flag provide? (Hint: on a second `eval` of the same subgraph, what does each mechanism do?)
-5. Both engines' DFS collects in post-order. Show that for an acyclic graph the result is a topological order; and what would each piece of code do if the graph had a cycle (a cycle injected by hand when constructing `Tensor`s)?
-:::
+**Try it.** Count calls to a lifted function during construction, first read and second read. These are Python calls, not device kernel counts.
 :::

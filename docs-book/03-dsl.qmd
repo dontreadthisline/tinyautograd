@@ -1,311 +1,148 @@
-# [DSL设计]{.lang-zh-i}[Designing the DSL]{.lang-en-i} {#sec-dsl}
+# [算子与表达式]{.lang-zh-i}[Operators and expressions]{.lang-en-i} {#sec-dsl}
 
 ::: {.lang-zh}
-前两章完成了两次视角切换——第 1 章把网络表示为复合函数，第 2 章把函数展开为图。本章是第三次切换：**图如何被书写**：征用 Python 子集作为 DSL，用词汇表把图描述出来。先看这门语言的使用形态（怎么定义网络、怎么更新参数），再看它的设计与边界，最后看词汇的实现机制。
+在 `x * x` 上设一个断点，从 `Tensor.__mul__` 走到 `_bin`，再进入 `ops.mul`。最后一步有些特别。在 [ops.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) 里找不到 `def mul`，只找到 `mul = lift(mx.multiply)`。本章研究的这门小语言（DSL），语法借自 Python，算子由这样的赋值定义。
 :::
 
 ::: {.lang-en}
-The previous two chapters completed two switches of view — Chapter 1 represented the network as a composite function, Chapter 2 unfolded the function into a graph. This chapter is the third switch: **how the graph is written**: a Python subset is commandeered as a DSL, and the graph is described with a vocabulary. First the language in use (how to define networks, how to update parameters), then its design and boundary, and finally the machinery behind the vocabulary.
+Step through `x * x` from `Tensor.__mul__` to `_bin` and then `ops.mul`. In [ops.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py) you will find `mul = lift(mx.multiply)` where you might expect `def mul`. This small domain-specific language (DSL) uses Python syntax and defines operators through assignments like this one.
 :::
 
-::: {.callout-important title="[本章问题]{.lang-zh-i}[The Question of This Chapter]{.lang-en-i}"}
+## [一次参数更新]{.lang-zh-i}[One parameter update]{.lang-en-i} {#sec-dsl-writing}
+
 ::: {.lang-zh}
-一门征用 Python 的 DSL 长什么样——用户如何用它定义神经网络、训练循环里参数如何更新？语言的边界在哪、算子词汇从哪里来？
+下面用两条样本拟合直线。初始预测是 1 和 2，实际值为 2 和 4。均方误差等于 2.5。先算一遍斜率的梯度，看看第二条样本为什么比第一条影响更大。
 :::
 
 ::: {.lang-en}
-What does a DSL that commandeers Python look like — how does the user define neural networks in it, and how are parameters updated in the training loop? Where is the language's boundary, and where does the operator vocabulary come from?
-:::
-:::
-
-## [用 DSL 书写网络与训练]{.lang-zh-i}[Writing Networks and Training in the DSL]{.lang-en-i} {#sec-dsl-writing}
-
-::: {.lang-zh}
-定义网络就是定义函数——没有 Layer/Module 类，参数组织靠 **PyTree**：Tensor 的嵌套容器（dict/list/tuple 任意组合）。递归定义带来元表达能力——任意形状、任意分组的参数网络（多层嵌套、分组参数、带状态的优化器结构）在语义上直接可表达，**嵌套容器就是模块系统**；`value_and_grad` 返回的梯度树与参数树逐层同构，嵌套多深还原多深。第 7 章给这个结构正式的类型定义。
+Fit a line to two observations. Predictions start at 1 and 2, targets at 2 and 4. The mean squared error is 2.5. Work out why the second example contributes more to the slope gradient.
 :::
 
-::: {.lang-en}
-Defining a network is defining a function — there are no Layer/Module classes; parameters are organized as **PyTrees**: nested containers of Tensors (any combination of dict/list/tuple). The recursive definition brings meta-expressiveness — parameter networks of any shape and grouping (multi-level nesting, grouped parameters, stateful optimizer structures) are directly expressable in the semantics, and **the nested container is the module system**; the gradient tree returned by `value_and_grad` is layer-by-layer isomorphic to the parameter tree, restoring however deep the nesting goes. Chapter 7 gives this structure its formal type definition.
-:::
+```{.python .book-example}
+from tinyautograd import Tensor, ops, no_grad, value_and_grad
 
-::: {.lang-zh}
-```python
-from tinyautograd import Tensor, tensor, ops, random, value_and_grad, eval
+def loss(p, x, y):
+    prediction = p["w"] * x + p["b"]
+    return ops.mean((prediction - y) ** 2)
 
-def loss_fn(params: dict[str, Tensor], x: Tensor, y: Tensor) -> Tensor:
-    h = ops.relu(x @ params["W1"] + params["b1"])   # 中缀与前缀混排
-    o = h @ params["W2"] + params["b2"]
-    return ops.mean((o - y) ** 2)
+p = {"w": Tensor(1.), "b": Tensor(0.)}
+x, y = Tensor([1., 2.]), Tensor([2., 4.])
+before, g = value_and_grad(loss)(p, x, y)
+print(before.item(), g["w"].item(), g["b"].item())  # 2.5 -5.0 -3.0
+with no_grad():
+    p = {k: v - 0.1 * g[k] for k, v in p.items()}
+print(round(loss(p, x, y).item(), 3))  # 0.265
 ```
+
+::: {.lang-zh}
+两个残差为 $-1,-2$，乘以输入得到 $-1,-4$。平方求导的 2 恰好和取平均时的 2 抵消。更新后 $w=1.5,b=0.3$，第二个预测从 2 变成了 3.3。字典重建和循环都由 Python 执行。传给 `value_and_grad` 的只是损失函数。
 :::
 
 ::: {.lang-en}
-```python
-from tinyautograd import Tensor, tensor, ops, random, value_and_grad, eval
-
-def loss_fn(params: dict[str, Tensor], x: Tensor, y: Tensor) -> Tensor:
-    h = ops.relu(x @ params["W1"] + params["b1"])   # infix and prefix mixed
-    o = h @ params["W2"] + params["b2"]
-    return ops.mean((o - y) ** 2)
-```
+The residuals are $-1,-2$. Multiplying by the inputs gives $-1,-4$. The factor of two from squaring cancels the divisor in the mean. After updating, $w=1.5,b=0.3$ and the second prediction rises to 3.3. Python rebuilds the dictionary and runs the loop. Only the loss function goes through `value_and_grad`.
 :::
+
+## [写法与调用]{.lang-zh-i}[Syntax and dispatch]{.lang-en-i} {#sec-dsl-vocab}
 
 ::: {.lang-zh}
-训练循环由三拍构成——求值对、更新、算账：
-:::
-
-::: {.lang-en}
-The training loop has three beats — the evaluation pair, the update, the settlement:
-:::
-
-::: {.lang-zh}
-```python
-random.seed(0)
-params = {"W1": random.normal((6, 32)) * 0.1, "b1": ops.zeros((32,)), ...}
-x, y = tensor(x_data), tensor(y_data)          # 源的通用构造
-
-loss_and_grad = value_and_grad(loss_fn)          # 参数树占第 0 位 (currying 约定)
-for step in range(300):
-    loss, grads = loss_and_grad(params, x, y)    # 一次 trace, 全惰性
-    params = {k: v - lr * grads[k] for k, v in params.items()}  # 更新
-    eval(loss, params)                           # 显式算账
-```
-:::
-
-::: {.lang-en}
-```python
-random.seed(0)
-params = {"W1": random.normal((6, 32)) * 0.1, "b1": ops.zeros((32,)), ...}
-x, y = tensor(x_data), tensor(y_data)          # generic construction of sources
-
-loss_and_grad = value_and_grad(loss_fn)          # the parameter tree occupies arg 0 (currying convention)
-for step in range(300):
-    loss, grads = loss_and_grad(params, x, y)    # one trace, all lazy
-    params = {k: v - lr * grads[k] for k, v in params.items()}  # update
-    eval(loss, params)                           # explicit settlement
-```
-:::
-
-::: {.lang-zh}
-三个观察。**其一**，网络定义与数学同构：`loss_fn` 的每一行就是第 1 章的复合函数 $L \circ f_{W_2} \circ \operatorname{relu} \circ f_{W_1}$，没有额外的层对象、`forward` 方法或状态。**其二**，参数更新仍然在语言内——`v - lr * grads[k]` 的每个运算都是算子调用，惰性之下它继续建图：新参数是新的图节点，参数沿迭代演进，本身就是图的演进。真正在 DSL 外的只有训练循环的**控制流**——迭代调度、早停、日志是普通 Python。框架不提供 `optimizer.step()`：这不是把更新推出语言，而是把更新的**书写权**留给用户——框架给用户什么样的接口，用户就获得什么样的心智模型。**其三**，`eval` 是显式算账门（值读取 `item()` 等是隐式门，元数据读取不过门），求值语义第 5 章展开。
-:::
-
-::: {.lang-en}
-Three observations. **First**, the network definition is isomorphic to the mathematics: every line of `loss_fn` is Chapter 1's composite $L \circ f_{W_2} \circ \operatorname{relu} \circ f_{W_1}$ — no extra layer objects, no `forward` method, no state. **Second**, the parameter update stays inside the language — every operation of `v - lr * grads[k]` is an operator call, and under laziness it keeps building the graph: the new parameters are new graph nodes, and the parameters evolving across iterations are themselves the evolution of the graph. What truly lies outside the DSL is only the training loop's **control flow** — iteration scheduling, early stopping, logging are ordinary Python. The framework provides no `optimizer.step()`: this is not pushing the update out of the language, but leaving the **right to write the update** to the user — whatever interface the framework gives, that is the mental model the user acquires. **Third**, `eval` is the explicit settlement gate (value reads like `item()` are implicit gates; metadata reads pass no gate); the evaluation semantics unfold in Chapter 5.
-:::
-
-## [词汇表与语法糖]{.lang-zh-i}[Vocabulary and Syntactic Sugar]{.lang-en-i} {#sec-dsl-vocab}
-
-::: {.lang-zh}
-算子词汇以函数形态存在于 `ops.*`，同时 Tensor 提供三层语法糖（`tensor.py`）：
-
-- **中缀运算符**（`__add__` 等）：数学记法，转发到 `ops.add`——注意 `__radd__` 的存在使 `2 * t` 与 `t * 2` 同样可导。
-- **下标**（`__getitem__`）：`lift(lambda a, _idx=idx: a[_idx])`——一个**临时词汇**的现场示例：切片没有预置词条，但提升门让它即时可导。
-- **`T` 属性**：转发的 `ops.transpose`，数学记法 $X^\top$ 的直接对应。
-
-词汇表本身是静态的（`ops.py` 一行一个词条）：`add = lift(mx.add)`；带元数据参数的算子（`sum`/`reshape`/`stack`/`split`）用闭包固定 `axis`/`shape` 后提升——闭包与图的边共同保证前向可完整重放（重放输入取自 `inputs` 当前真值）。每个名字真实存在于模块层，IDE、类型检查、`dir()` 全部可见（第 4 章展开）。`compose` 提供函数级组合子（$f \circ g$）——词汇既是名词（数据流图里的边）也是动词（用户可直接组合的 Python 函数）。
-:::
-
-::: {.lang-en}
-The operator vocabulary lives as functions under `ops.*`, while Tensor offers three layers of syntactic sugar (`tensor.py`):
-
-- **Infix operators** (`__add__` etc.): mathematical notation, forwarded to `ops.add` — note that `__radd__` makes `2 * t` as differentiable as `t * 2`.
-- **Subscripting** (`__getitem__`): `lift(lambda a, _idx=idx: a[_idx])` — a live example of an **ad-hoc word**: slicing has no preset entry, but the lifting gate makes it differentiable on the spot.
-- **The `T` property**: a forwarding `ops.transpose`, the direct counterpart of the notation $X^\top$.
-
-The vocabulary itself is static (`ops.py`, one entry per line): `add = lift(mx.add)`; operators with metadata parameters (`sum`/`reshape`/`stack`/`split`) are lifted after closures fix `axis`/`shape` — the closures together with the graph's edges guarantee that the forward pass is fully replayable (replay inputs are taken from the current values of `inputs`). Every name really exists at module level, visible to IDE, type checker, and `dir()` alike (Chapter 4 expands this). `compose` provides the function-level combinator ($f \circ g$) — the vocabulary is both noun (an edge in the dataflow graph) and verb (a Python function the user can compose directly).
-:::
-
-## [DSL 的边界]{.lang-zh-i}[The Boundary of the DSL]{.lang-en-i} {#sec-dsl-boundary}
-
-::: {.lang-zh}
-第三条同构（计算图 $\leftrightarrow$ DSL）的实践形式是：**征用 Python 子集为 DSL，而非发明新语言**。征用的语法与图结构的对应：
-
-| DSL 层 | 征用的 Python 语法 | 图中的对应 |
+| 表达式 | 实现 | 注意事项 |
 |---|---|---|
-| 表达式 | Tensor 运算符、索引 | 边（算子节点） |
-| 函数 | `def`/`lambda` 定义与调用 | 子图复合 |
-| 高阶函数 | 函数作为值传递 | 图上的算子（与 `grad` 同层，无魔法区） |
-| 数据容器 | dict/list/tuple 嵌套（PyTree） | 参数的组织结构，梯度树与之同构 |
-
-边界同样明确——**语义上不属于图的东西不进 DSL**：副作用、IO（`print`/`item()` 是隐式求值门）、反射、可变全局状态，它们在 trace 前后发生，或不参与图。原则 C（API 表面 = DSL 语法面）因此有了一个可操作的检验法：一个候选 API 若不属于任何一行的右列，它就不该进核心（第 4 章的门面分层正是这个检验法的应用）。
+| `2 - x` | `__rsub__`、`ops.sub` | 两个实参的顺序不能颠倒 |
+| `x @ w` | `ops.matmul` | 左操作数是张量 |
+| `x.T` | `ops.transpose` | 使用后端默认轴顺序 |
+| `x[:, 0]` | `__getitem__` | 索引由闭包保存 |
+| `ops.relu(x)` | `ops.maximum(x, 0.0)` | 复用已有操作 |
+| `ops.sum(x, axis=0)` | `lift` 包装一个固定轴的函数 | 轴号不作为张量输入 |
 :::
 
 ::: {.lang-en}
-The practical form of the third isomorphism (graph $\leftrightarrow$ DSL) is: **commandeer a Python subset as the DSL rather than invent a new language**. The commandeered syntax maps onto graph structure:
-
-| DSL layer | Commandeered Python syntax | Graph counterpart |
+| Expression | Implementation | Detail |
 |---|---|---|
-| Expression | Tensor operators, indexing | Edges (operator nodes) |
-| Function | `def`/`lambda` definitions and calls | Subgraph composition |
-| Higher-order function | functions passed as values | Operators over the graph (same level as `grad`, no magic zone) |
-| Data container | nested dict/list/tuple (PyTree) | organization of parameters; the gradient tree is isomorphic to it |
-
-The boundary is equally sharp — **what semantically does not belong to the graph does not enter the DSL**: side effects, IO (`print`/`item()` are implicit evaluation gates), reflection, mutable global state — they happen before or after the trace, or take no part in the graph. Principle C (API surface = DSL syntax surface) thus gains an operational test: a candidate API that fits no row's right column should not enter the core (Chapter 4's facade layering is exactly the application of this test).
+| `2 - x` | `__rsub__` and `ops.sub` | Operand order matters |
+| `x @ w` | `ops.matmul` | Tensor on the left |
+| `x.T` | `ops.transpose` | Default backend axis order |
+| `x[:, 0]` | `__getitem__` | The closure captures the index |
+| `ops.relu(x)` | `ops.maximum(x, 0.0)` | Reuses an existing operator |
+| `ops.sum(x, axis=0)` | `lift` around a function with a fixed axis | The axis stays outside the tensor inputs |
 :::
 
-## [词汇的实现]{.lang-zh-i}[Implementing the Vocabulary]{.lang-en-i} {#sec-dsl-lift}
-
-### [lift]{.lang-zh-i}[lift]{.lang-en-i} {#sec-dsl-lift-inner}
+## [张量参数和配置参数]{.lang-zh-i}[Tensor inputs and configuration]{.lang-en-i} {#sec-dsl-boundary}
 
 ::: {.lang-zh}
-`lift(fn)` 返回的 `wrapped` 只比裸调 `fn` 多做两件事：把 Python 标量包成 `Tensor`（`wrap`），以及**建边**。核心实现（完整词汇表见 [ops.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py)）：
+考虑 `ops.sum(x, axis=0)`。反传要回答“输入的每个元素怎样影响总和”，不用对轴号求导。源码把轴和 `keepdims` 留在闭包里。`stack` 则先把序列拆开，每个待堆叠的张量都占一个输入位置。
+
+这一区别也影响扩展算子的写法。若权重藏在闭包里，局部 VJP 拿不到它对应的输入槽。想对权重求导，就显式传参。
 :::
 
 ::: {.lang-en}
-The `wrapped` returned by `lift(fn)` does exactly two things beyond calling `fn` bare: wrapping Python scalars as `Tensor`s (`wrap`), and **creating the edge**. The core implementation (full vocabulary in [ops.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/ops.py)):
+For `ops.sum(x, axis=0)` the derivative concerns the elements of `x`. The wrapper captures the axis and `keepdims` in a closure. In contrast, `stack` unpacks its sequence so that every tensor gets an input position.
+
+The distinction matters when extending the library. A weight hidden in a closure has no explicit input slot for the local VJP. Pass it as an argument if you need its gradient.
 :::
 
+## [怎样添加算子]{.lang-zh-i}[Adding an operator]{.lang-en-i} {#sec-dsl-lift}
+
+### [一次调用留下什么]{.lang-zh-i}[What a call records]{.lang-en-i} {#sec-dsl-lift-inner}
+
 ::: {.lang-zh}
+下面是 `lift` 内部的 `wrapped`。`fn` 收到的是 MLX 数组。常规路径上，第一次调用用来取得输出形状和类型，随后另建一个占位数组。真正求值时还会调用 `fn`。
+:::
+
+::: {.lang-en}
+Here is `wrapped` inside `lift`. Its function takes MLX arrays. In recording mode the first call supplies the output shape and dtype. A separate placeholder is stored and evaluation calls `fn` again.
+:::
+
 ```python
-def lift(fn):
-    def wrapped(*args):
-        ts = tuple(wrap(a) for a in args)
-        node = fn(*(t._array for t in ts))     # 借 MLX 算 shape (规则值无关)
-        ph = mx.zeros(node.shape, node.dtype)  # 抄录即放手: 无依赖占位
-        return Tensor(ph, inputs=ts, op=Op(fn), computed=False)
-    return wrapped
+def wrapped(*args: TensorLike) -> Tensor:
+    ts = tuple(tensor._wrap(a) for a in args)
+    if tensor._no_grad:
+        arrays = tuple(t._ensure() for t in ts)
+        return Tensor(fn(*arrays))
+    node = fn(*(t._array for t in ts))
+    ph = mx.zeros(node.shape, node.dtype)
+    return Tensor(ph, inputs=ts, op=tensor.Op(fn), computed=False)
 ```
+
+::: {.lang-zh}
+若用 `ops.square(x) + x` 写函数，会记录两个操作。也可以把同一段计算放进 `lift`，这样 Python 图里只有一个操作，内部求导交给 MLX。两种写法的数值相同，图的粒度不同。只有在后端支持相应的 VJP、输出规格稳定且函数可以重复执行时才适合这样封装。
 :::
 
 ::: {.lang-en}
-```python
-def lift(fn):
-    def wrapped(*args):
-        ts = tuple(wrap(a) for a in args)
-        node = fn(*(t._array for t in ts))     # borrow MLX for shape (rules are value-agnostic)
-        ph = mx.zeros(node.shape, node.dtype)  # transcribe and let go: dependency-free placeholder
-        return Tensor(ph, inputs=ts, op=Op(fn), computed=False)
-    return wrapped
+Writing `ops.square(x) + x` records two operations. Wrapping the same computation with `lift` records one Python-level operation and delegates its internal derivative to MLX. This requires a replayable function, stable output metadata, and backend support for its VJP.
+:::
+
+```{.python .book-example}
+import mlx.core as mx
+from tinyautograd import Tensor, grad, lift
+
+quadratic = lift(lambda a: mx.square(a) + a)
+assert grad(quadratic)(Tensor(3.)).item() == 7.
 ```
-:::
+
+### [常量与随机样本]{.lang-zh-i}[Constants and random draws]{.lang-en-i} {#sec-dsl-source}
 
 ::: {.lang-zh}
-反向是免费的：`Op` 里存着 `fn`，第 2 章的反向引擎到这一步会用 `inputs` 的当前真值调 `mx.vjp(fn, arrays, cotan)`。建边不执行、求值走本图调度——第 5 章展开。
+`ops.zeros((3,))` 和 `random.normal((3,))` 都产生叶子。后者在调用时生成一次样本。后面的算子重放时用这份样本。如果把抽样写进被 `lift` 包装的函数，推断形状、求值和局部求导时就可能抽到不同的数。
 
-注意一个关键的不对称：**局部导数从不手写**。VJP 被外包给 MLX 的自动微分——tinyautograd 的反向引擎组织"整体的反向"（拓扑序、余切累加），每个算子的"局部反向"信任底层。这是"在 MLX 之上"的实质含义：一层 AD 组织另一层 AD 的结果。
-
-`lift_multi` 是多输出变体：`fn` 返回 tuple 时，多个输出 Tensor 共享一个 `op`（`index` 区分），对应第 2 章的补零反传。
+叶子也可以作为求导目标。例如把一个抽到的权重传给 `grad`，求的是损失对该权重值的导数。生成这个样本的随机过程没有记录在图中。
 :::
 
 ::: {.lang-en}
-The backward pass comes for free: `fn` is stored in the `Op`, and Chapter 2's backward engine will call `mx.vjp(fn, arrays, cotan)` with the current values of `inputs` at this point. Building the edge executes nothing; evaluation goes through this graph's own scheduler — Chapter 5 unfolds this.
+Both `ops.zeros((3,))` and `random.normal((3,))` produce leaves. The latter draws a sample once per call. Later replay uses that sample. Sampling inside a lifted function can produce different draws during shape inference, evaluation and the local VJP.
 
-Note one crucial asymmetry: **local derivatives are never written by hand**. The VJP is outsourced to MLX's automatic differentiation — tinyautograd's backward engine organizes the "backward of the whole" (topological order, cotangent accumulation), while each operator's "local backward" trusts the layer below. This is the substantive meaning of "on top of MLX": one layer of AD organizing the results of another layer of AD.
-
-`lift_multi` is the multi-output variant: when `fn` returns a tuple, the output Tensors share one `op` (distinguished by `index`), matching the zero-padded backprop of Chapter 2.
+A sampled weight can itself be a differentiation target. The derivative is with respect to its realized value. The graph contains no record of the sampling process.
 :::
 
-### [源]{.lang-zh-i}[Sources]{.lang-en-i} {#sec-dsl-source}
+## [更新参数时为什么用 no_grad]{.lang-zh-i}[Why use no_grad during an update?]{.lang-en-i} {#sec-dsl-no-grad}
 
 ::: {.lang-zh}
-源不需要门。小写工厂 `tensor(value)` 是源的完整产生式——任何返回 Tensor 的函数都是源词汇：
+回到开头的更新式。下一步训练只需要新的权重值。若在常规模式下做减法，新权重会引用旧权重。`no_grad` 让这次更新返回没有父节点的张量。已有张量的历史不受影响。
+
+**试一试。** 去掉 `with`，观察 `p["w"].inputs`。再加回去，比对新权重的数值和父节点个数。
 :::
 
 ::: {.lang-en}
-Sources need no gate. The lowercase factory `tensor(value)` is the complete production of a source — any function returning a Tensor is a source word:
-:::
+The next training step only needs the new weight value. Recording the subtraction would make that weight refer to the previous one. Inside `no_grad` the update returns a tensor without parents. Existing tensors keep their history.
 
-::: {.lang-zh}
-```python
-def xavier(shape):
-    return tensor(mx.random.normal(shape) * 0.02)   # 用户的自定义源, 无需任何门
-```
-:::
-
-::: {.lang-en}
-```python
-def xavier(shape):
-    return tensor(mx.random.normal(shape) * 0.02)   # a user-defined source; no gate required
-```
-:::
-
-::: {.lang-zh}
-内置源词汇由内部便利批量生成，一行一个，不进公开 API：
-:::
-
-::: {.lang-en}
-Built-in source words are generated in bulk by an internal convenience, one per line, and stay out of the public API:
-:::
-
-::: {.lang-zh}
-```python
-def _source(fn):                      # 内部便利: 包装 mx 构造函数为源词汇
-    def wrapped(*args):
-        return tensor(fn(*args))      # 无边: op=None, inputs=()
-    return wrapped
-
-zeros = _source(mx.zeros)
-normal = _source(mx.random.normal)
-```
-:::
-
-::: {.lang-en}
-```python
-def _source(fn):                      # internal convenience: wrap an mx constructor as a source word
-    def wrapped(*args):
-        return tensor(fn(*args))      # no edges: op=None, inputs=()
-    return wrapped
-
-zeros = _source(mx.zeros)
-normal = _source(mx.random.normal)
-```
-:::
-
-::: {.lang-zh}
-源与边的地位是**不对称**的，这个不对称本身就是设计：
-
-$$
-\underbrace{\texttt{lift}}_{\text{边: 受控, 经门}} \qquad\quad \underbrace{\texttt{tensor}(\cdot)}_{\text{源: 自由, 无需门}} \qquad \text{门的存在与正确性风险成正比}
-$$
-
-建边需要构造 `Op`、保证反向通路——是框架的特权操作，必须经门；造值没有正确性风险，构造即得，自由开放。`tensor()` 固化产出为叶子，用户无法经它触到 inputs/op——建边只有 lift 一条路。API 面的每一处不对称，都是风险的形状。
-
-源词汇的语义也在此一并确定。**per-call 定值**：源是函数调用，每次调用重新执行内部的构造函数——随机源每次重采样，且因为产出的是叶子，梯度绕它而行：**随机量参与前向，但不被求导**，这正是 dropout、噪声正则需要的语义。**反向安全性**：以 dropout 为例，mask 采样后作为叶子进入图，第 2 章的反向引擎重放的算子是确定性的 `mul`（mask 是它的输入之一，不会被重采样）——一次 trace 架构下，随机性被冻结在 trace 时刻。这是决策 D1（per-call 采样、不做 JAX 式 key，见第 4 章决策记录）的安全根据；反之，若用 `lift` 包装随机函数，反向时重放的将是不可重放的采样器本身——错误不是"慢"，是"错"。
-:::
-
-::: {.lang-en}
-Sources and edges stand in **asymmetry**, and the asymmetry itself is the design:
-
-$$
-\underbrace{\texttt{lift}}_{\text{edge: controlled, gated}} \qquad\quad \underbrace{\texttt{tensor}(\cdot)}_{\text{source: free, ungated}} \qquad \text{the gate's existence is proportional to correctness risk}
-$$
-
-Creating an edge means constructing an `Op` and guaranteeing the backward pathway — a privileged operation of the framework, which must pass a gate; producing a value carries no correctness risk, construction suffices, free and open. `tensor()` fixes its product as a leaf, so the user cannot reach inputs/op through it — the only road to edge creation is lift. Every asymmetry on the API surface is the shape of risk.
-
-The semantics of source words is settled here as well. **Per-call valuation**: a source is a function call; every call re-executes the internal constructor — random sources resample on every call, and because the product is a leaf, gradients route around it: **randomness participates in the forward pass but is never differentiated** — exactly the semantics dropout and noise regularization need. **Backward safety**: take dropout — the mask is sampled, then enters the graph as a leaf, and the operator Chapter 2's backward engine replays is the deterministic `mul` (the mask is one of its inputs and is not resampled) — under a one-trace architecture, randomness is frozen at trace time. This is the safety grounds for decision D1 (per-call sampling, no JAX-style key; see Chapter 4's decision record). Conversely, wrapping a random function with `lift` would replay the non-replayable sampler itself on the way back — the error would not be "slow" but "wrong".
-:::
-
-## [no_grad 开关]{.lang-zh-i}[The no_grad Switch]{.lang-en-i} {#sec-dsl-no-grad}
-
-::: {.lang-zh}
-`lift`/`lift_multi` 内部都检查模块级标志 `_no_grad`：上下文管理器 `no_grad()` 将其置位后，算子退化为纯前向——不建边，构造即值（eager 执行，输入经 `_ensure()` 取真值）。这是**控制图构成**的最小机制——它不销毁已有的图（值中心表示下图的生死由引用决定），只决定**之后的**算子是否建边。第 5 章将把它放到三家框架的坐标系里，追问它为什么存在、以及在别的表示法下为什么会消失。
-:::
-
-::: {.lang-en}
-Both `lift`/`lift_multi` internally check the module-level flag `_no_grad`: once the context manager `no_grad()` sets it, operators degrade to pure forward — no edge is built, construction is evaluation (eager execution, inputs taking true values through `_ensure()`). This is the **minimal mechanism for controlling graph composition** — it does not destroy the existing graph (under the value-centric representation the graph's life is decided by references); it only decides whether operators **after it** build edges. Chapter 5 will place it in the coordinate system of three frameworks, asking why it exists — and why it vanishes under other representations.
-:::
-
-::: {.callout-important title="[本章要点]{.lang-zh-i}[Key Points]{.lang-en-i}"}
-::: {.lang-zh}
-DSL 的设计分三层：**使用形态**（定义网络 = 定义纯函数；更新表达式仍在语言内继续建图，DSL 外的只有训练循环的控制流；`eval` 是显式算账门，值读取是隐式门）；**语言本身**（静态词汇表 + 中缀/下标语法糖，征用 Python 子集，副作用与 IO 不进图）；**实现机制**（`lift` 建边获得外包反向；源无需门，Tensor 构造即源）。三层各自独立演化——用户大部分时间只跟第一层打交道。
-:::
-
-::: {.lang-en}
-The DSL's design has three layers: **the language in use** (defining a network = defining a pure function; the update expression stays in the language and keeps building the graph, and only the training loop's control flow is outside the DSL; `eval` is the explicit settlement gate, value reads are implicit gates); **the language itself** (a static vocabulary + infix/subscript sugar, a commandeered Python subset, no side effects or IO in the graph); **the machinery** (`lift` creates edges and gains the outsourced backward; sources need no gate — Tensor construction is the source). The three layers evolve independently — most of the time the user only touches the first.
-:::
-:::
-
-::: {.callout-caution title="[练习]{.lang-zh-i}[Exercises]{.lang-en-i}"}
-::: {.lang-zh}
-1. 用 `lift` 造 `softsign(x) = x / (1 + |x|)`，用 `grad` 验证 $d(x \mapsto \operatorname{softsign}(x)^2)/dx = 2\,\operatorname{softsign}(x) / (1+|x|)^2$。
-2. 每次调用内部重新采样的自定义源（返回 `Tensor` 的函数）与把 `random.normal` 提出 loss 函数外、采样一次后当常量传入——两种写法的梯度有何异同？训练行为有何差别（提示：噪声正则 vs 数据增广）？
-3. `__getitem__` 用了 `lift(lambda ...)` 而不是预置词条。给 `ops` 增加 `take`（沿轴取下标）词条，要求支持反向（提示：散射/one-hot，或直接信任 `mx.take` 的 vjp）。
-:::
-
-::: {.lang-en}
-1. Use `lift` to build `softsign(x) = x / (1 + |x|)`, and verify with `grad` that $d(x \mapsto \operatorname{softsign}(x)^2)/dx = 2\,\operatorname{softsign}(x) / (1+|x|)^2$.
-2. A custom source that resamples on every call (a function returning a `Tensor`) versus hoisting `random.normal` out of the loss function and passing the single sample as a constant — how do the gradients differ? How does training behavior differ (hint: noise regularization vs. data augmentation)?
-3. `__getitem__` uses `lift(lambda ...)` rather than a preset entry. Add a `take` word to `ops` (index along an axis) with backward support (hint: scatter/one-hot, or simply trust `mx.take`'s vjp).
-:::
+**Try it.** Remove the context manager and inspect `p["w"].inputs`. Restore it and compare the value and parent count.
 :::
