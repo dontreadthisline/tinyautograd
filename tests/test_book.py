@@ -26,3 +26,27 @@ def test_chapter_examples(path: Path):
 def test_quick_start():
     source = (ROOT / "README.md").read_text().split("```python\n", 1)[1].split("```", 1)[0]
     exec(compile(source, "README.md", "exec"), {})
+
+
+@pytest.mark.parametrize("anchor", ["alg-forward", "alg-backward"])
+def test_bilingual_pseudocode(anchor):
+    chapter = (BOOK / "05-lazy.qmd").read_text()
+    marker = "::: {#" + anchor + "}"
+    assert chapter.count(marker) == 1
+    block = chapter.split(marker)[1].split("\n:::\n:::", 1)[0]
+    arrays = re.findall(
+        r"::: \{\.lang-(zh|en)\}\n\$\$\n\\begin\{array\}\{rll\}\n(.*?)\n\\end\{array\}\n\$\$",
+        block,
+        re.DOTALL,
+    )
+    assert [lang for lang, _ in arrays] == ["zh", "en"]
+    statements = []
+    for _, body in arrays:
+        assert r"\textcolor{#8a8f98}{//\;" in body
+        lines = []
+        for number, row in enumerate(body.split("\\\\\n"), 1):
+            label, statement, _ = row.split("&")
+            assert label.strip() == str(number)
+            lines.append(statement.strip())
+        statements.append(lines)
+    assert statements[0] == statements[1]

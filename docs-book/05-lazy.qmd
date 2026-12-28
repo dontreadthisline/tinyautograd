@@ -86,50 +86,136 @@ For $L=f(x)+g(y)$, request only the derivative with respect to $x$. Both terms c
 .dfs-view { width: 100%; max-width: 680px; height: 420px; border: 0; display: block; margin: 1.2em auto; }
 </style>
 
-### [前向求值的顺序]{.lang-zh-i}[Forward order]{.lang-en-i} {#alg-forward}
+::: {#alg-forward}
+### [前向求值]{.lang-zh-i}[Forward Evaluation]{.lang-en-i}
 
 ::: {.lang-zh}
-[runtime.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py) 的 `_topo_all` 对所有根做深度优先遍历，先登记访问，再递归处理父节点，最后把当前节点追加到列表。对无环图，列表里的父节点一定先于使用它的操作。以下是省去类型标注的调度过程。
+输入　目标 Tensor 树 $A$。\
+副作用　物化数组，更新节点的求值标记。
 :::
 
 ::: {.lang-en}
-In [runtime.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py), `_topo_all` marks a node visited, recursively visits its parents, then appends the node. On an acyclic graph every parent precedes its consumers. Here is the scheduling loop without type annotations.
+**Input** the target Tensor tree $A$.\
+**Side effect** materialize arrays and mark nodes as evaluated.
 :::
 
-```python
-for t in _topo_all(flatten(args)):
-    if t._computed:
-        continue
-    if t.op is None:
-        mx_eval(t._array)
-    else:
-        ret = t.op.fn(*(p._array for p in t.inputs))
-        outs = ret if isinstance(ret, (tuple, list)) else (ret,)
-        mx_eval(*outs)
-        t._array = outs[t.index]
-    t._computed = True
-```
+::: {.lang-zh}
+$$
+\begin{array}{rll}
+1 & T \leftarrow \mathrm{TopoAll}(\mathrm{Flatten}(A)) & \textcolor{#8a8f98}{//\; \text{后序遍历，父节点在前}} \\
+2 & \mathbf{for}\; t \in T \;\mathbf{do} & \\
+3 & \quad \mathbf{if}\; t.\mathrm{computed} \;\mathbf{then\; continue} & \\
+4 & \quad \mathbf{if}\; t_{\mathrm{op}} = \varnothing \;\mathbf{then} & \\
+5 & \quad\quad \mathrm{Eval}(t.\mathrm{array}) & \textcolor{#8a8f98}{//\; \text{物化源数组}} \\
+6 & \quad \mathbf{else} & \\
+7 & \quad\quad a \leftarrow (p.\mathrm{array})_{p \in t_{\mathrm{in}}} & \\
+8 & \quad\quad o \leftarrow \mathrm{AsList}(t_{\mathrm{op}}.\mathrm{fn}(*a)) & \textcolor{#8a8f98}{//\; \text{单输出也包装成列表}} \\
+9 & \quad\quad \mathrm{Eval}(*o) & \\
+10 & \quad\quad t.\mathrm{array} \leftarrow o[t.\mathrm{index}] & \textcolor{#8a8f98}{//\; \text{只更新当前节点}} \\
+11 & \quad t.\mathrm{computed} \leftarrow \mathrm{true} &
+\end{array}
+$$
+:::
 
-### [从输出倒推到目标]{.lang-zh-i}[From outputs back to targets]{.lang-en-i} {#alg-backward}
+::: {.lang-en}
+$$
+\begin{array}{rll}
+1 & T \leftarrow \mathrm{TopoAll}(\mathrm{Flatten}(A)) & \textcolor{#8a8f98}{//\; \text{Postorder, parents first}} \\
+2 & \mathbf{for}\; t \in T \;\mathbf{do} & \\
+3 & \quad \mathbf{if}\; t.\mathrm{computed} \;\mathbf{then\; continue} & \\
+4 & \quad \mathbf{if}\; t_{\mathrm{op}} = \varnothing \;\mathbf{then} & \\
+5 & \quad\quad \mathrm{Eval}(t.\mathrm{array}) & \textcolor{#8a8f98}{//\; \text{Materialize the source}} \\
+6 & \quad \mathbf{else} & \\
+7 & \quad\quad a \leftarrow (p.\mathrm{array})_{p \in t_{\mathrm{in}}} & \\
+8 & \quad\quad o \leftarrow \mathrm{AsList}(t_{\mathrm{op}}.\mathrm{fn}(*a)) & \textcolor{#8a8f98}{//\; \text{Wrap single results too}} \\
+9 & \quad\quad \mathrm{Eval}(*o) & \\
+10 & \quad\quad t.\mathrm{array} \leftarrow o[t.\mathrm{index}] & \textcolor{#8a8f98}{//\; \text{Update this node only}} \\
+11 & \quad t.\mathrm{computed} \leftarrow \mathrm{true} &
+\end{array}
+$$
+:::
+:::
 
 ::: {.lang-zh}
-[autograd.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py) 中的 `_backward` 可以分成四步。
+[`_topo_all`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py) 从所有输出出发，每个节点只登记一次。第 9 行会物化算子的全部输出，第 10 行只把当前节点对应的数组写回去。另一个输出节点稍后也要用到时，算子还会再执行一次。
+:::
 
-1. 展平输出并核对种子个数。只要有一个输出待计算，先求值。
-2. `_topo_pruned` 从输出访问祖先，递归返回时标记自身是目标或某个父节点已被标记的节点。剪枝减少后续 VJP，寻找路径时仍要访问无关分支。
-3. 按输出身份填入初始余切，倒序处理保留的节点。对每个有余切的非叶节点调用 `mx.vjp`，其他输出位置补零。
-4. 沿输入位置逐项累加，只写入可达集合中的父节点。返回目标中实际收到余切的项。
+::: {.lang-en}
+[`_topo_all`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/runtime.py) visits each node once across all roots. Line 9 materializes every output of the operation. Line 10 stores only the array for the current node. Evaluating a sibling later replays the operation.
+:::
+
+::: {#alg-backward}
+### [余切回传]{.lang-zh-i}[Cotangent Propagation]{.lang-en-i}
+
+::: {.lang-zh}
+输入　输出树 $Y$，按展平顺序排列的初始余切 $v$，求导目标集 $S$。\
+输出　目标中实际收到的余切，以节点身份为键。
+:::
+
+::: {.lang-en}
+**Input** an output tree $Y$, seed cotangents $v$ in flattened order, and targets $S$.\
+**Output** cotangents received by targets, keyed by node identity.
+:::
+
+::: {.lang-zh}
+$$
+\begin{array}{rll}
+1 & O \leftarrow \mathrm{Flatten}(Y) & \\
+2 & \mathbf{if}\; |O| \ne |v| \;\mathbf{then\; raise}\; \mathrm{ValueError} & \\
+3 & \mathbf{if}\; \exists\, t \in O : \neg t.\mathrm{computed} \;\mathbf{then}\; \mathrm{Forward}(O) & \\
+4 & (T,R) \leftarrow \mathrm{TopoPruned}(O,S) & \textcolor{#8a8f98}{//\; \text{保留通向目标的路径}} \\
+5 & C \leftarrow \varnothing & \\
+6 & \mathbf{for}\; i \in \mathrm{Indices}(O) \;\mathbf{do}\; C(O_i) \leftarrow v_i & \textcolor{#8a8f98}{//\; \text{同一节点以后一次为准}} \\
+7 & \mathbf{for}\; t \in \mathrm{Reverse}(T) \;\mathbf{do} & \\
+8 & \quad \mathbf{if}\; t_{\mathrm{op}} = \varnothing \vee t \notin \operatorname{dom}(C) \;\mathbf{then\; continue} & \\
+9 & \quad o \leftarrow t_{\mathrm{op}}.\mathrm{outputs} \;\mathbf{or}\; (t.\mathrm{array},) & \\
+10 & \quad c \leftarrow (\,\mathrm{ZerosLike}(a)\,)_{a\in o} & \textcolor{#8a8f98}{//\; \text{兄弟输出补零}} \\
+11 & \quad c[t.\mathrm{index}] \leftarrow C(t) & \\
+12 & \quad g \leftarrow \mathrm{VJP}_{t_{\mathrm{op}}}(\mathrm{val}(t_{\mathrm{in}}),\, c) & \\
+13 & \quad \mathbf{for}\; i \in \mathrm{Indices}(t_{\mathrm{in}}) \;\mathbf{do} & \textcolor{#8a8f98}{//\; \text{按位置，保留重复输入}} \\
+14 & \quad\quad p \leftarrow t_{\mathrm{in}}[i] & \\
+15 & \quad\quad \mathbf{if}\; p \notin R \;\mathbf{then\; continue} & \\
+16 & \quad\quad \mathbf{if}\; p \notin \operatorname{dom}(C) \;\mathbf{then}\; C(p) \leftarrow g_i & \\
+17 & \quad\quad \mathbf{else}\; C(p) \leftarrow g_i + C(p) & \textcolor{#8a8f98}{//\; \text{累加各条路径的贡献}} \\
+18 & \mathbf{return}\; \{\, t \mapsto C(t) : t \in S \cap \operatorname{dom}(C) \,\} &
+\end{array}
+$$
+:::
+
+::: {.lang-en}
+$$
+\begin{array}{rll}
+1 & O \leftarrow \mathrm{Flatten}(Y) & \\
+2 & \mathbf{if}\; |O| \ne |v| \;\mathbf{then\; raise}\; \mathrm{ValueError} & \\
+3 & \mathbf{if}\; \exists\, t \in O : \neg t.\mathrm{computed} \;\mathbf{then}\; \mathrm{Forward}(O) & \\
+4 & (T,R) \leftarrow \mathrm{TopoPruned}(O,S) & \textcolor{#8a8f98}{//\; \text{Keep paths to targets}} \\
+5 & C \leftarrow \varnothing & \\
+6 & \mathbf{for}\; i \in \mathrm{Indices}(O) \;\mathbf{do}\; C(O_i) \leftarrow v_i & \textcolor{#8a8f98}{//\; \text{Last seed wins}} \\
+7 & \mathbf{for}\; t \in \mathrm{Reverse}(T) \;\mathbf{do} & \\
+8 & \quad \mathbf{if}\; t_{\mathrm{op}} = \varnothing \vee t \notin \operatorname{dom}(C) \;\mathbf{then\; continue} & \\
+9 & \quad o \leftarrow t_{\mathrm{op}}.\mathrm{outputs} \;\mathbf{or}\; (t.\mathrm{array},) & \\
+10 & \quad c \leftarrow (\,\mathrm{ZerosLike}(a)\,)_{a\in o} & \textcolor{#8a8f98}{//\; \text{Zero sibling slots}} \\
+11 & \quad c[t.\mathrm{index}] \leftarrow C(t) & \\
+12 & \quad g \leftarrow \mathrm{VJP}_{t_{\mathrm{op}}}(\mathrm{val}(t_{\mathrm{in}}),\, c) & \\
+13 & \quad \mathbf{for}\; i \in \mathrm{Indices}(t_{\mathrm{in}}) \;\mathbf{do} & \textcolor{#8a8f98}{//\; \text{Keep repeated inputs}} \\
+14 & \quad\quad p \leftarrow t_{\mathrm{in}}[i] & \\
+15 & \quad\quad \mathbf{if}\; p \notin R \;\mathbf{then\; continue} & \\
+16 & \quad\quad \mathbf{if}\; p \notin \operatorname{dom}(C) \;\mathbf{then}\; C(p) \leftarrow g_i & \\
+17 & \quad\quad \mathbf{else}\; C(p) \leftarrow g_i + C(p) & \textcolor{#8a8f98}{//\; \text{Sum over paths}} \\
+18 & \mathbf{return}\; \{\, t \mapsto C(t) : t \in S \cap \operatorname{dom}(C) \,\} &
+\end{array}
+$$
+:::
+:::
+
+::: {.lang-zh}
+[`_topo_pruned`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py) 仍会访问所有祖先。递归返回时，如果当前节点是求导目标，或它的某个父节点已在 $R$ 中，就把它加入 $R$，并按这个顺序记入 $T$。第 7 行倒着读 $T$，于是每个节点都能先收齐来自下游的余切。以 $x \times x$ 为例，第 13 行会访问两个输入位置，给同一个 $x$ 累加两次。
 
 把例子改成 $L=f(x)g(y)$。仍然可以跳过 $g$ 的反传，但乘法求 $f$ 的余切需要 $g(y)$ 的数值。剪掉一段导数计算，不代表能丢掉那段前向结果。
 :::
 
 ::: {.lang-en}
-In [autograd.py](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py), `_backward` has four steps.
-
-1. Flatten outputs and check the seed count. Evaluate if any output is pending.
-2. Visit ancestors from the outputs. On return, `_topo_pruned` marks a node if it is a target or has a marked parent. Finding those paths still visits irrelevant branches.
-3. Seed by output identity and process retained nodes in reverse order. For each non-leaf with an incoming cotangent, call `mx.vjp` with zeros in sibling slots.
-4. Accumulate by input position for parents in the reachable set. Return targets that received contributions.
+[`_topo_pruned`](https://github.com/dontreadthisline/tinyautograd/blob/main/tinyautograd/autograd.py) still visits every ancestor. On return, it adds a node to $R$ and appends it to $T$ if the node is a target or has a parent in $R$. Reading $T$ backwards on line 7 lets each node collect all downstream contributions first. For $x \times x$, line 13 visits both input positions, so both contributions reach the same $x$.
 
 Change the example to $L=f(x)g(y)$. We can still skip the backward pass through $g$, but the product rule needs the value $g(y)$ to propagate to $f$. Pruning derivative work does not remove that value dependency.
 :::
