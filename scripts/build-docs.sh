@@ -38,11 +38,13 @@ else
 fi
 
 # ---- 3. 渲染 (内容未变则跳过; FORCE=1 强制) --------------------------------
-newest_src=$( { stat -f '%m' docs-book/_quarto.yml 2>/dev/null; \
-    find docs-book -maxdepth 1 \( -name '*.qmd' -o -name '*.html' -o -name '*.bib' \) -exec stat -f '%m' {} \; ; \
-    find tinyautograd -name '*.py' -exec stat -f '%m' {} \; ; } | sort -rn | head -1 )
-book_m=$(stat -f '%m' docs-book/book/index.html 2>/dev/null || echo 0)
-if [ "${FORCE:-0}" != "1" ] && [ "$book_m" -gt 0 ] && [ "$book_m" -ge "$newest_src" ]; then
+# Only compare inputs. The assembled landing page and Quarto outputs are generated.
+book=docs-book/book/index.html
+if [ "${FORCE:-0}" != "1" ] && [ -f "$book" ] && [ -z "$(
+    find docs-book tinyautograd \
+      \( -path docs-book/book -o -path docs-book/.quarto -o -name __pycache__ \) -prune -o \
+      -type f ! -path docs-book/index.html -newer "$book" -print -quit
+  )" ]; then
   echo "[quarto] 产物已是最新, 跳过渲染 (FORCE=1 可强制)"
 else
   echo "[quarto] render ..."
@@ -78,7 +80,7 @@ for f in pages:
         if not os.path.exists(os.path.join("docs-book/book", m)):
             fail.append(f"{name}: katex 资源缺失 {m}")
 
-# 源码 include 已嵌入 (02 章类型骨架 / 03 章 lift 与 const 核心片段)
+# 正文保留核心代码片段
 for page, mark in [("02-computation-graph", "__slots__"), ("03-dsl", "wrapped")]:
     if mark not in open(f"docs-book/book/{page}.html").read():
         fail.append(f"{page}: 核心代码片段缺失")
@@ -93,7 +95,7 @@ if fail:
     for x in fail:
         print(" -", x)
     sys.exit(1)
-print(f"[验证] {len(pages)} 页 | 零外网数学 CDN | katex 资源随书 | 源码 include 已展开")
+print(f"[验证] {len(pages)} 页 | 零外网数学 CDN | katex 资源随书 | 核心代码片段在位")
 EOF
 
 echo "构建完成: $(pwd)/docs-book/book/index.html"

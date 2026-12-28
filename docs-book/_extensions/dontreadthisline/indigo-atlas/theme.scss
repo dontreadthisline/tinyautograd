@@ -13,12 +13,12 @@ $font-family-base: $font-family-sans;
 
 // ---- 靛蓝配色变量 ----
 :root {
-  --ia-bg: #f7f8fb;
-  --ia-panel: #edf0f8;
+  --ia-bg: #fafaf9;
+  --ia-panel: #f4f4f2;
   --ia-accent: #3a4aa8;
   --ia-accent-deep: #2c3a8c;
   --ia-border: rgba(58, 74, 168, 0.16);
-  --gen-reading-max: 66rem;
+  --gen-reading-max: 58rem;
 }
 
 // ---- 版式: atlas 满宽版心 ----
@@ -32,11 +32,11 @@ $font-family-base: $font-family-sans;
     margin-left: 0 !important;
     width: auto !important;
     padding: 0 18px 2rem 24px !important;
-    background-color: var(--ia-panel);
+    background-color: var(--ia-panel) !important;
     border-right: 1px solid var(--ia-border);
   }
   .dark #quarto-sidebar {
-    background-color: #171a26;
+    background-color: var(--ia-panel) !important;
     border-right-color: rgba(151, 165, 240, 0.14);
   }
   #quarto-margin-sidebar {
@@ -139,3 +139,35 @@ dd code:not([class^="sourceCode"]) {
 // ---- litera 正文 serif 覆盖: main 显式继承 sans ----
 main { font-family: var(--gen-font-sans); }
 p { font-family: inherit; }
+
+// Keep reading surfaces and navigation on the same paper palette.
+#quarto-sidebar, .quarto-secondary-nav {
+  background-color: var(--ia-panel) !important;
+  border-color: var(--ia-border);
+}
+#quarto-sidebar .sidebar-item { padding-block: .22rem; }
+#quarto-sidebar .sidebar-link:not(.active) { color: #535862; }
+#quarto-sidebar .sidebar-link:hover { color: var(--ia-accent); }
+#quarto-sidebar .sidebar-link.active { font-weight: 600; }
+#quarto-sidebar .chapter-number { font-variant-numeric: tabular-nums; margin-right: .32em; }
+#quarto-sidebar .sidebar-search input { background: var(--ia-bg); }
+#quarto-content > main { min-width: 0; }
+#quarto-margin-sidebar #TOC { padding: 0 0 0 1rem; }
+main :is(p, td) { overflow-wrap: anywhere; }
+main .katex-display { overflow: auto hidden; padding: .4rem 0; }
+main .katex-display > .katex { min-width: max-content; }
+main .katex-display > .katex:has(.tag) { padding-right: 3em; }
+main .table-scroll { overflow-x: auto; margin: 1.25rem 0; }
+main .table-scroll table { margin: 0; border-block: 1px solid var(--ia-border); }
+main .table-scroll th { background-color: var(--ia-panel); }
+main .table-scroll :is(th,td) { padding: .6em .8em; }
+main .table-scroll td { border-bottom: 1px solid var(--ia-border); }
+@media (min-width: 992px) {
+  #quarto-content > main.content, #quarto-content > .page-navigation { padding-inline: 2rem; }
+  #cg-lang-float { display: none !important; }
+  body.gen-reading #cg-lang-float { display: flex !important; }
+}
+@media (max-width: 991.98px) {
+  #cg-lang-float { top: auto !important; bottom: 1rem; }
+  main .table-scroll table { min-width: 28rem; }
+}

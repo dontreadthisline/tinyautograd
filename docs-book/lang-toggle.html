@@ -53,14 +53,27 @@
     if (isEn) document.documentElement.classList.add('lang-en');
     document.documentElement.lang = isEn ? 'en' : 'zh-CN';
 
+    function syncLabels(en) {
+      const selector = en ? '.lang-en-i' : '.lang-zh-i';
+      const title = document.querySelector('main h1 ' + selector);
+      if (title) document.title = title.textContent + ' — tinyautograd';
+      document.querySelectorAll('.pagination-link, .quarto-page-breadcrumbs a').forEach(a => {
+        const text = a.querySelector(selector);
+        if (text) a.setAttribute('aria-label', text.textContent);
+      });
+      document.querySelectorAll('button[data-cg-lang]').forEach(b => {
+        const active = b.dataset.cgLang === (en ? 'en' : 'zh');
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+    }
+
     function apply(lang) {
       var en = lang === 'en';
       document.documentElement.classList.toggle('lang-en', en);
       document.documentElement.lang = en ? 'en' : 'zh-CN';
       try { localStorage.setItem(KEY, lang); } catch (e) {}
-      document.querySelectorAll('button[data-cg-lang]').forEach(function (b) {
-        b.classList.toggle('active', b.dataset.cgLang === lang);
-      });
+      syncLabels(en);
     }
 
     function makeButtons(container, id) {
@@ -83,7 +96,7 @@
     }
 
     document.addEventListener('DOMContentLoaded', function () {
-      var lang = isEn ? 'en' : 'zh';
+
       var nav = document.getElementById('quarto-sidebar');
       if (nav) {
         var sw = document.createElement('div');
@@ -95,8 +108,12 @@
       var fl = document.createElement('div');
       makeButtons(fl, 'cg-lang-float');
       document.body.appendChild(fl);
-      document.querySelectorAll('button[data-cg-lang]').forEach(function (b) {
-        b.classList.toggle('active', b.dataset.cgLang === lang);
+      syncLabels(isEn);
+      document.querySelectorAll('main table').forEach(table => {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'table-scroll';
+        table.before(wrapper);
+        wrapper.append(table);
       });
     });
   })();

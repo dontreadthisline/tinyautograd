@@ -59,7 +59,7 @@ def main():
         )
 
         for fname, (zh, en) in titles.items():
-            esc = re.escape(fname)
+            esc = re.escape(fname) if fname != 'index.html' else r'(?:index\.html|\./)'
             bi = (
                 f'<span class="lang-zh-i">{zh}</span>'
                 f'<span class="lang-en-i">{en}</span>'
@@ -108,7 +108,7 @@ def main():
                 return f'{aria}{"".join(parts)}</a>'
 
             html = re.sub(
-                r'(<a[^>]*href="[^"]*' + esc + r'"[^>]*>)(.*?)</a>',
+                r'(<a(?=[^>]*class="pagination-link")[^>]*href="[^"]*' + esc + r'"[^>]*>)(.*?)</a>',
                 repl_link, html, flags=re.S,
             )
 

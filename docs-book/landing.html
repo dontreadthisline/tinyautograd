@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tinyautograd — 小到可以完整读懂的自动微分框架</title>
-<meta name="description" content="约六百行 Python 的设计之书: 从链式法则的数学形式, 走到计算图、DSL、惰性求值与类型签名。 A design book in ~600 lines of Python: from the mathematics of the chain rule to computation graphs, the DSL, lazy evaluation, and type signatures.">
+<meta name="description" content="从一次求导看 tinyautograd 如何记录计算图、调度前向求值和累加梯度。">
 <style>
 :root {
   --accent: #3a4aa8; --accent-deep: #2c3a8c; --panel: #edf0f8;
-  --border: rgba(58,74,168,.16); --bg: #ffffff; --ink: #1f2937; --dim: #6b7280;
+  --border: rgba(58,74,168,.16); --bg: #fafaf9; --ink: #1f2937; --dim: #6b7280;
   --serif: "Noto Serif SC","Songti SC","STSong",Georgia,serif;
   --sans: -apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;
   --mono: ui-monospace,"SF Mono",Menlo,monospace;
@@ -191,11 +191,11 @@ nav .links a:hover svg { color: var(--accent); }
 <div class="wrap">
 
 <section class="screen hero">
-  <div class="hero-flow left" aria-hidden="true"><svg viewBox="0 0 150 64" width="150" height="64"></svg><span class="note">forward</span></div>
-  <div class="hero-flow right" aria-hidden="true"><svg viewBox="0 0 150 64" width="150" height="64"></svg><span class="note">backward</span></div>
-  <div class="kicker">A DIFFERENTIABLE FRAMEWORK YOU CAN READ IN AN AFTERNOON</div>
+  <div class="hero-flow left" aria-hidden="true"><svg viewBox="0 0 150 64" width="150" height="64"></svg><span class="note"><span class="lang-zh-i">前向</span><span class="lang-en-i">forward</span></span></div>
+  <div class="hero-flow right" aria-hidden="true"><svg viewBox="0 0 150 64" width="150" height="64"></svg><span class="note"><span class="lang-zh-i">反向</span><span class="lang-en-i">backward</span></span></div>
+  <div class="kicker"><span class="lang-zh-i">自动微分框架设计</span><span class="lang-en-i">DESIGNING AN AUTOGRAD FRAMEWORK</span></div>
   <h1><span class="lang-zh-i">小到可以完整读懂的<br>自动微分框架</span><span class="lang-en-i">An autograd framework<br>small enough to read in full</span></h1>
-  <div class="thesis"><span class="lang-zh-i">同一个神经网络，<b>四种表示</b>：层与模块、复合函数、计算图、一门 DSL。<br>设计决策不是品味，是<b>数学结构的工程后果</b>。</span><span class="lang-en-i">One network, <b>four representations</b>: layers and modules, a composite function, a computation graph, a DSL.<br>Design decisions are not taste — they are <b>engineering consequences of mathematical structure</b>.</span></div>
+  <div class="thesis"><span class="lang-zh-i">写下 x × x + x，程序怎样知道 x 用了三次？<br>沿着一次求导，读一遍计算图和反向传播的实现。</span><span class="lang-en-i">How does the program account for all three uses of x in x × x + x?<br>Follow one derivative through graph construction and backpropagation.</span></div>
   <div class="cta">
     <a class="cta-link" href="book/index.html"><span class="lang-zh-i">开始阅读</span><span class="lang-en-i">Start reading</span><span class="arr">&rarr;</span></a>
     <a class="cta-link" href="https://github.com/dontreadthisline/tinyautograd"><span class="lang-zh-i">查看源码</span><span class="lang-en-i">View source</span><span class="arr">&rarr;</span></a>
@@ -216,7 +216,7 @@ nav .links a:hover svg { color: var(--accent); }
       <div class="v formula" id="fx"></div>
     </div>
     <div class="iso-cell">
-      <div class="t">DSL</div>
+      <div class="t"><span class="lang-zh-i">算子表达式</span><span class="lang-en-i">Expressions</span></div>
       <div class="v"><div class="codebox"><span class="k">def</span> <span class="f">mlp_network</span>(p, x):
   h = <span class="f">ops.relu</span>(x @ p["W1"] + p["b1"])
   <span class="k">return</span> h @ p["W2"] + p["b2"]
@@ -323,7 +323,7 @@ window.addEventListener('load', function () {
   var CH = [
     ['book/01-chain-rule.html', '自动微分', 'Automatic differentiation'],
     ['book/02-computation-graph.html', '计算图', 'The computation graph'],
-    ['book/03-dsl.html', 'DSL', 'DSL'],
+    ['book/03-dsl.html', '算子与表达式', 'Operators'],
     ['book/04-api.html', '接口设计', 'Interface design'],
     ['book/05-lazy.html', '惰性求值', 'Lazy evaluation'],
     ['book/06-graph-lifetime.html', '图的寿命', 'Graph lifetime'],

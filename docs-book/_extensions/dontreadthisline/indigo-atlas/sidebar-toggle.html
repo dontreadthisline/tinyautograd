@@ -7,7 +7,7 @@
 
   #gen-drawer-handle {
     position: fixed; top: 50%; transform: translateY(-50%);
-    left: var(--gen-col, 250px);   // 与主题三栏 grid 的目录列宽同源，无 JS 测量
+    left: var(--gen-col, 250px);
     width: 16px; height: 64px;
     border: none; border-radius: 0 8px 8px 0;
     background: rgba(0, 0, 0, 0.05);
@@ -30,7 +30,9 @@
   /* 阅读模式：三区布局 —— 窄左边距 + 正文(58rem) + 右侧本章小节导航，整体居中；
      右导航复用 Quarto 原生 margin-sidebar（含 scroll-spy 高亮），重安置到留白区 */
   body.gen-reading #gen-drawer-handle { left: 0; border-radius: 0 8px 8px 0; }
+  @media (min-width: 992px) {
   body.gen-reading #quarto-sidebar {
+    display: none !important;
     margin-left: calc(-1 * var(--gen-col, 250px)); opacity: 0; pointer-events: none;
   }
   body.gen-reading #quarto-content {
@@ -65,8 +67,9 @@
   }
   body.gen-reading main.content > table { width: 100%; }
 
+  }
   /* 窄屏退回居中单栏（右导航放不下则隐藏） */
-  @media (max-width: 1199.98px) {
+  @media (min-width: 992px) and (max-width: 1199.98px) {
     body.gen-reading #quarto-content { grid-template-columns: 1fr min(46rem, 92vw) 1fr !important; }
     body.gen-reading #quarto-content > * { grid-column: 2 !important; }
     body.gen-reading #quarto-content > #quarto-margin-sidebar { display: none !important; }
@@ -92,7 +95,7 @@
       var handle = document.createElement('button');
       handle.id = 'gen-drawer-handle';
       handle.type = 'button';
-      handle.title = '切换阅读模式（隐藏两侧目录）快捷键 [';
+      handle.title = '切换左侧目录，快捷键 [';
       handle.setAttribute('aria-label', '切换阅读模式');
       handle.addEventListener('click', function () {
         var on = !document.body.classList.contains('gen-reading');
